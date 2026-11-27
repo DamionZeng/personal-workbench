@@ -23,7 +23,7 @@ const TYPE_LABEL: Record<string, string> = {
 export function Reminders() {
   const [tab, setTab] = useState("all");
   const [items, setItems] = useState<Reminder[]>([]);
-  const dataVersion = useApp((s) => s.dataVersion);
+  const remindersVersion = useApp((s) => s.versions.reminders);
   const bump = useApp((s) => s.bump);
   const setView = useApp((s) => s.setView);
   const setFocusTaskId = useApp((s) => s.setFocusTaskId);
@@ -43,12 +43,12 @@ export function Reminders() {
 
   useEffect(() => {
     load();
-  }, [tab, dataVersion]);
+  }, [tab, remindersVersion]);
 
   const open = async (r: Reminder) => {
     if (!r.read) {
       await api.reminderRead(r.id);
-      bump();
+      bump("reminders");
     }
     if (r.record_type === "task") {
       setFocusTaskId(r.record_id);
@@ -73,7 +73,7 @@ export function Reminders() {
           className="btn"
           onClick={async () => {
             await api.reminderReadAll();
-            bump();
+            bump("reminders");
             toast("已全部标记为已读", "success");
           }}
         >
@@ -122,7 +122,7 @@ export function Reminders() {
                   onClick={async (e) => {
                     e.stopPropagation();
                     await api.reminderDelete(r.id);
-                    bump();
+                    bump("reminders");
                   }}
                 >
                   <Trash2 size={14} />

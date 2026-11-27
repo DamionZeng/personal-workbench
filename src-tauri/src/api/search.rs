@@ -73,7 +73,7 @@ pub fn vault_search_text(item: &Value) -> (String, Vec<String>) {
     (format!("{}\n{}", body, extra), vec![])
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn global_search(state: State<'_, AppState>, q: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let q = q.trim().to_string();
@@ -349,7 +349,7 @@ pub fn global_search(state: State<'_, AppState>, q: String) -> Result<Value, Str
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search_history_add(state: State<'_, AppState>, query: String) -> Result<Value, String> {
     let query = query.trim().to_string();
     if query.is_empty() {
@@ -371,7 +371,7 @@ pub fn search_history_add(state: State<'_, AppState>, query: String) -> Result<V
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search_history_list(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let mut stmt = conn
@@ -383,14 +383,14 @@ pub fn search_history_list(state: State<'_, AppState>) -> Result<Value, String> 
     Ok(json!(rows.flatten().collect::<Vec<_>>()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search_history_clear(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("DELETE FROM search_history", []).ok();
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search_history_delete(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("DELETE FROM search_history WHERE id=?1", params![id])
@@ -398,7 +398,7 @@ pub fn search_history_delete(state: State<'_, AppState>, id: String) -> Result<V
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dashboard(state: State<'_, AppState>, days: Option<u32>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let today = util::today();

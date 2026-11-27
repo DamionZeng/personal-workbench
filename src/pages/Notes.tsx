@@ -4,7 +4,7 @@ import { Eye, FileText, Pin, Plus, RotateCcw, Search, Trash2 } from "lucide-reac
 import { api } from "../api";
 import { useApp } from "../store";
 import type { Note } from "../types";
-import { cn, relativeTime, tagClass } from "../utils";
+import { cn, relativeTime, tagClass, useDebounced } from "../utils";
 import { ContextMenu, Empty, TagPicker } from "../components/Common";
 import { Markdown } from "../components/Markdown";
 
@@ -33,11 +33,12 @@ export function Notes() {
   const setActiveNoteId = useApp((s) => s.setActiveNoteId);
   const tags = useApp((s) => s.tags);
   const refreshMeta = useApp((s) => s.refreshMeta);
-  const dataVersion = useApp((s) => s.dataVersion);
+  const notesVersion = useApp((s) => s.versions.notes);
   const toast = useApp((s) => s.toast);
 
   const [filterView, setFilterView] = useState<"all" | "pinned" | "trash">("all");
-  const [q, setQ] = useState("");
+  const [qInput, setQInput] = useState("");
+  const q = useDebounced(qInput);
   const [notes, setNotes] = useState<Note[]>([]);
   const [note, setNote] = useState<Note | null>(null);
   const [body, setBody] = useState("");
@@ -136,7 +137,7 @@ export function Notes() {
 
   useEffect(() => {
     refreshTitles();
-  }, [dataVersion]);
+  }, [notesVersion]);
 
   useEffect(() => {
     let alive = true;
@@ -151,7 +152,7 @@ export function Notes() {
     return () => {
       alive = false;
     };
-  }, [filterView, q, dataVersion]);
+  }, [filterView, q, notesVersion]);
 
   useEffect(() => {
     if (activeNoteId && activeNoteId !== noteRef.current?.id) {
@@ -318,8 +319,8 @@ export function Notes() {
                   className="input"
                   style={{ paddingLeft: 30, height: 34 }}
                   placeholder="搜索备忘…"
-                  value={q}
-                  onChange={(e) => setQ(e.target.value)}
+                  value={qInput}
+                  onChange={(e) => setQInput(e.target.value)}
                 />
               </div>
               <div className="seg" style={{ width: "100%" }}>

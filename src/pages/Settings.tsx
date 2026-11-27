@@ -19,7 +19,7 @@ import { applyTheme } from "../store";
 import { resolveAiModel } from "../ai";
 import { AiServiceDrawer } from "../components/AiServiceDrawer";
 import { fmtDateTime, todayStr } from "../utils";
-import { Confirm, Modal, PasswordInput, Select, Switch, TimePicker } from "../components/Common";
+import { Confirm, ErrorState, Modal, PasswordInput, Select, Switch, TimePicker } from "../components/Common";
 import { PasswordGenerator, StrengthBar } from "../components/PasswordGenerator";
 
 type TrashRow = {
@@ -56,7 +56,7 @@ export function SettingsPage() {
   const loadSettings = useApp((s) => s.loadSettings);
   const vault = useApp((s) => s.vault);
   const refreshVault = useApp((s) => s.refreshVault);
-  const dataVersion = useApp((s) => s.dataVersion);
+  const settingsVersion = useApp((s) => s.versions.settings);
   const bump = useApp((s) => s.bump);
   const toast = useApp((s) => s.toast);
 
@@ -65,6 +65,7 @@ export function SettingsPage() {
   const [pendingDir, setPendingDir] = useState("");
   const [dirBusy, setDirBusy] = useState(false);
   const [trash, setTrash] = useState<TrashRow[]>([]);
+  const [trashError, setTrashError] = useState("");
   const [confirmPurge, setConfirmPurge] = useState<TrashRow | null>(null);
 
   const [profileOpen, setProfileOpen] = useState(false);
@@ -125,9 +126,19 @@ export function SettingsPage() {
     loadSettings();
   }, []);
 
+  const loadTrash = () => {
+    api
+      .trashList()
+      .then((list) => {
+        setTrash(list);
+        setTrashError("");
+      })
+      .catch((e) => setTrashError(String(e)));
+  };
+
   useEffect(() => {
-    api.trashList().then(setTrash).catch(() => undefined);
-  }, [dataVersion]);
+    loadTrash();
+  }, [settingsVersion]);
 
   useEffect(() => {
     setPName(settings.profile_name ?? "");
@@ -433,7 +444,7 @@ export function SettingsPage() {
                   onClick={async () => {
                     await api.vaultLock();
                     await refreshVault();
-                    bump();
+                    bump("vault");
                     toast("保险库已锁定", "info");
                   }}
                 >
@@ -452,7 +463,7 @@ export function SettingsPage() {
                   api
                     .clipboardSetEnabled(v, false)
                     .then(() => {
-                      bump();
+                      bump("clipboard");
                       loadSettings();
                     })
                     .catch((e) => toast(String(e), "error"));
@@ -644,7 +655,9 @@ export function SettingsPage() {
 
           <div className="card settings-card">
             <h3>回收站</h3>
-            {trash.length === 0 ? (
+            {trashError ? (
+              <ErrorState message={trashError} onRetry={loadTrash} />
+            ) : trash.length === 0 ? (
               <p className="tiny muted" style={{ paddingBottom: 14 }}>
                 回收站是空的。删除的任务、备忘、到期项与保险库条目会保留 30 天。
               </p>

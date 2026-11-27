@@ -1,3 +1,15 @@
+import { useEffect, useState } from "react";
+
+/** 输入防抖：返回延迟更新后的值，避免每次按键都触发一次后端请求 */
+export function useDebounced<T>(value: T, delay = 220): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebounced(value), delay);
+    return () => window.clearTimeout(timer);
+  }, [value, delay]);
+  return debounced;
+}
+
 export function pad(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
 }

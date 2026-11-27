@@ -17,7 +17,7 @@ import {
 import { api } from "../api";
 import { useApp } from "../store";
 import type { Subtask, Task } from "../types";
-import { cn, fmtDateTime, pad, parseCapture, priorityLabel, tagClass, todayStr, uid } from "../utils";
+import { cn, fmtDateTime, pad, parseCapture, priorityLabel, tagClass, todayStr, uid, useDebounced } from "../utils";
 import {
   Checkbox,
   Confirm,
@@ -96,7 +96,7 @@ export function Tasks() {
   const tags = useApp((s) => s.tags);
   const refreshMeta = useApp((s) => s.refreshMeta);
   const bump = useApp((s) => s.bump);
-  const dataVersion = useApp((s) => s.dataVersion);
+  const tasksVersion = useApp((s) => s.versions.tasks);
   const toast = useApp((s) => s.toast);
   const focusTaskId = useApp((s) => s.focusTaskId);
   const setFocusTaskId = useApp((s) => s.setFocusTaskId);
@@ -107,7 +107,8 @@ export function Tasks() {
   const [listId, setListId] = useState<string | null>(null);
   const [tagFilter, setTagFilter] = useState<string | null>(focusTag ?? null);
   const [sort, setSort] = useState("due");
-  const [q, setQ] = useState("");
+  const [qInput, setQInput] = useState("");
+  const q = useDebounced(qInput);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [quick, setQuick] = useState("");
   const [detail, setDetail] = useState<Task | null>(null);
@@ -149,7 +150,7 @@ export function Tasks() {
 
   useEffect(() => {
     load();
-  }, [view, listId, tagFilter, sort, q, dataVersion]);
+  }, [view, listId, tagFilter, sort, q, tasksVersion]);
 
   useEffect(() => {
     if (focusTag) {
@@ -164,7 +165,7 @@ export function Tasks() {
       api
         .taskGet(focusTaskId)
         .then((t) => setDetail(t))
-        .catch(() => undefined);
+        .catch((e) => toast(String(e), "error"));
       setFocusTaskId(null);
     }
   }, [focusTaskId]);
@@ -193,7 +194,7 @@ export function Tasks() {
         if (undoTimer.current) window.clearTimeout(undoTimer.current);
         undoTimer.current = window.setTimeout(() => setUndo(null), 5000);
       }
-      bump();
+      bump("tasks");
     } catch (e) {
       toast(String(e), "error");
     }
@@ -231,7 +232,7 @@ export function Tasks() {
       } else {
         await api.taskReorder(moved.id, order);
       }
-      bump();
+      bump("tasks");
     } catch (e) {
       toast(String(e), "error");
       load();
@@ -250,7 +251,7 @@ export function Tasks() {
         list_id: listId,
       });
       setQuick("");
-      bump();
+      bump("tasks");
       refreshMeta();
     } catch (e) {
       toast(String(e), "error");
@@ -387,8 +388,8 @@ export function Tasks() {
                   className="input"
                   style={{ paddingLeft: 32 }}
                   placeholder="搜索任务…"
-                  value={q}
-                  onChange={(e) => setQ(e.target.value)}
+                  value={qInput}
+                  onChange={(e) => setQInput(e.target.value)}
                 />
               </div>
               {tagFilter && (
@@ -519,7 +520,7 @@ export function Tasks() {
                             className="btn sm"
                             onClick={async () => {
                               await api.taskRestore(t.id);
-                              bump();
+                              bump("tasks");
                             }}
                           >
                             <RotateCcw size={12} /> 恢复
@@ -555,7 +556,7 @@ export function Tasks() {
           onClose={() => setDetail(null)}
           onSaved={() => {
             setDetail(null);
-            bump();
+            bump("tasks");
             refreshMeta();
           }}
         />
@@ -611,7 +612,7 @@ export function Tasks() {
                     setListModal(null);
                     setView("today");
                     refreshMeta();
-                    bump();
+                    bump("tasks");
                   }}
                 >
                   删除清单
@@ -630,7 +631,7 @@ export function Tasks() {
                     else if (listModal.id) await api.listRename(listModal.id, listModal.name.trim());
                     setListModal(null);
                     refreshMeta();
-                    bump();
+                    bump("tasks");
                   } catch (e) {
                     toast(String(e), "error");
                   }
@@ -671,7 +672,7 @@ export function Tasks() {
               setView("today");
               setListId(null);
             }
-            bump();
+            bump("tasks");
             refreshMeta();
           }}
         />
@@ -692,7 +693,7 @@ export function Tasks() {
             try {
               if (confirm.type === "purge") await api.taskPurge(confirm.id);
               else await api.taskDelete(confirm.id);
-              bump();
+              bump("tasks");
               refreshMeta();
             } catch (e) {
               toast(String(e), "error");
@@ -734,7 +735,7 @@ export function Tasks() {
               if (undoTimer.current) window.clearTimeout(undoTimer.current);
               await api.taskToggle(undo.id, false);
               setUndo(null);
-              bump();
+              bump("tasks");
               toast("已撤销完成", "info");
             }}
           >

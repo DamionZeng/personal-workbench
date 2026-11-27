@@ -144,7 +144,7 @@ pub fn mark_fired(conn: &rusqlite::Connection, id: &str) {
     .ok();
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reminder_list(state: State<'_, AppState>, filter: Value) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let unread_only = filter.get("unread_only").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -184,7 +184,7 @@ pub fn reminder_list(state: State<'_, AppState>, filter: Value) -> Result<Value,
     Ok(json!(rows.flatten().collect::<Vec<_>>()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reminder_mark_read(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute(
@@ -197,7 +197,7 @@ pub fn reminder_mark_read(app: AppHandle, state: State<'_, AppState>, id: String
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reminder_mark_all_read(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute(
@@ -210,7 +210,7 @@ pub fn reminder_mark_all_read(app: AppHandle, state: State<'_, AppState>) -> Res
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reminder_unread_count(state: State<'_, AppState>) -> Result<i64, String> {
     let conn = state.db.lock().unwrap();
     let now = util::now();
@@ -223,7 +223,7 @@ pub fn reminder_unread_count(state: State<'_, AppState>) -> Result<i64, String> 
         .unwrap_or(0))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reminder_delete(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("DELETE FROM reminders WHERE id=?1", params![id])

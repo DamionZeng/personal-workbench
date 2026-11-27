@@ -93,7 +93,7 @@ function VaultSetup() {
     try {
       await api.vaultInit(pw);
       await refreshVault();
-      bump();
+      bump("vault");
       toast("保险库已创建并解锁", "success");
     } catch (e) {
       setError(String(e));
@@ -182,7 +182,7 @@ function VaultLock() {
       await api.vaultUnlock(pw);
       setPw("");
       await refreshVault();
-      bump();
+      bump("vault");
     } catch (e) {
       setError(String(e));
       await refreshVault();

@@ -94,7 +94,7 @@ fn table_columns(conn: &Connection, id: &str) -> Result<Value, String> {
     Ok(parse_json(&raw, json!([])))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sheet_list(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let mut stmt = conn
@@ -109,7 +109,7 @@ pub fn sheet_list(state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!(rows.flatten().collect::<Vec<Value>>()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sheet_get(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let mut tstmt = conn
@@ -133,7 +133,7 @@ pub fn sheet_get(state: State<'_, AppState>, id: String) -> Result<Value, String
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sheet_create(state: State<'_, AppState>, title: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let id = util::new_id();
@@ -157,7 +157,7 @@ pub fn sheet_create(state: State<'_, AppState>, title: String) -> Result<Value, 
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sheet_update(
     state: State<'_, AppState>,
     id: String,
@@ -186,7 +186,7 @@ pub fn sheet_update(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sheet_delete(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let now = util::now();
@@ -203,7 +203,7 @@ pub fn sheet_delete(state: State<'_, AppState>, id: String) -> Result<Value, Str
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sheet_restore(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute(
@@ -219,7 +219,7 @@ pub fn sheet_restore(state: State<'_, AppState>, id: String) -> Result<Value, St
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sheet_purge(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("DELETE FROM sheet_rows WHERE table_id = ?1", params![id])
@@ -229,7 +229,7 @@ pub fn sheet_purge(state: State<'_, AppState>, id: String) -> Result<Value, Stri
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sheet_row_add(state: State<'_, AppState>, table_id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let _ = table_columns(&conn, &table_id)?;
@@ -261,7 +261,7 @@ pub fn sheet_row_add(state: State<'_, AppState>, table_id: String) -> Result<Val
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sheet_row_update(
     state: State<'_, AppState>,
     id: String,
@@ -300,7 +300,7 @@ pub fn sheet_row_update(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sheet_row_delete(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let table_id: String = conn
@@ -324,7 +324,7 @@ pub fn sheet_row_delete(state: State<'_, AppState>, id: String) -> Result<Value,
 }
 
 /// 搜索表名与表内数据，返回命中的表格及首个命中片段
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sheet_search(state: State<'_, AppState>, q: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let key = q.trim().to_lowercase();
@@ -398,7 +398,7 @@ pub fn sheet_search(state: State<'_, AppState>, q: String) -> Result<Value, Stri
 }
 
 /// 用新内容替换已有表格（保留 id 与名称）
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sheet_replace(
     state: State<'_, AppState>,
     id: String,
@@ -441,7 +441,7 @@ pub fn sheet_replace(
     stmt.query_row(params![id], |r| table_row(&conn, r))
         .map_err(|e| e.to_string())
 }
-#[tauri::command]
+#[tauri::command(async)]
 pub fn sheet_import(
     state: State<'_, AppState>,
     title: String,

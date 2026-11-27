@@ -296,7 +296,7 @@ export function TopBar() {
     if (!term) return;
     try {
       await api.taskCreate({ title: term });
-      useApp.getState().bump();
+      useApp.getState().bump("tasks");
       toast("已创建任务", "success");
       setView("tasks");
       setOpen(false);
@@ -311,7 +311,7 @@ export function TopBar() {
     if (!term) return;
     try {
       const n = await api.noteCreate(`# ${term}\n\n`);
-      useApp.getState().bump();
+      useApp.getState().bump("notes");
       useApp.getState().setActiveNoteId(n.id);
       toast("已创建备忘", "success");
       setView("notes");

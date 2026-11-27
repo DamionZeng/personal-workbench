@@ -145,6 +145,13 @@ CREATE TABLE IF NOT EXISTS reminders(
 );
 CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(due_at);
 
+CREATE TABLE IF NOT EXISTS search_history(
+  id TEXT PRIMARY KEY,
+  query TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_search_history_created ON search_history(created_at);
+
 CREATE TABLE IF NOT EXISTS files(
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

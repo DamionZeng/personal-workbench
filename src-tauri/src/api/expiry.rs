@@ -31,7 +31,7 @@ fn group_name(days: i64) -> &'static str {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn expiry_list(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let mut open: Vec<Value> = vec![];
@@ -118,7 +118,7 @@ pub fn expiry_list(state: State<'_, AppState>) -> Result<Value, String> {
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn expiry_create(state: State<'_, AppState>, payload: Value) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let title = payload.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -141,7 +141,7 @@ pub fn expiry_create(state: State<'_, AppState>, payload: Value) -> Result<Value
     Ok(json!({ "id": id }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn expiry_update(state: State<'_, AppState>, id: String, payload: Value) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let title = payload.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -164,7 +164,7 @@ pub fn expiry_update(state: State<'_, AppState>, id: String, payload: Value) -> 
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn expiry_delete(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("UPDATE expiry_items SET deleted_at=?1 WHERE id=?2", params![util::now(), id])
@@ -172,7 +172,7 @@ pub fn expiry_delete(state: State<'_, AppState>, id: String) -> Result<Value, St
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn expiry_restore(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("UPDATE expiry_items SET deleted_at=NULL WHERE id=?1", params![id])
@@ -180,7 +180,7 @@ pub fn expiry_restore(state: State<'_, AppState>, id: String) -> Result<Value, S
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn expiry_archive(state: State<'_, AppState>, id: String, kind: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     if kind == "vault" {
@@ -193,7 +193,7 @@ pub fn expiry_archive(state: State<'_, AppState>, id: String, kind: String) -> R
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn expiry_to_task(state: State<'_, AppState>, id: String, kind: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let (title, date) = if kind == "vault" {
@@ -219,7 +219,7 @@ pub fn expiry_to_task(state: State<'_, AppState>, id: String, kind: String) -> R
     Ok(json!({ "id": task_id }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn subscription_action(state: State<'_, AppState>, id: String, action: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let result = subscriptions::apply_action(&conn, &state, &id, &action);
@@ -230,7 +230,7 @@ pub fn subscription_action(state: State<'_, AppState>, id: String, action: Strin
     result
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn subscription_list(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     if !vault::is_unlocked(&state) {

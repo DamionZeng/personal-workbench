@@ -189,6 +189,11 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
   const seedNonceRef = useRef(0);
   /** 上一次消费的外部会话 id，避免本组件自己切换时被旧值拉回 */
   const storedSessionRef = useRef<string | null>(null);
+  /** 收到跨窗口事件时 +1，用于把兜底轮询的退避间隔重置回最短 */
+  const pollNudgeRef = useRef(0);
+  /** 当前消息快照，供轮询比较是否真的发生变化 */
+  const messagesRef = useRef<StoredMessage[]>([]);
+  messagesRef.current = messages;
 
   const modelList = readAiModels(settings);
   const sttConfig = readSttConfig(settings);
@@ -316,6 +321,8 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
       listen<{ sessionId?: string }>("agent-session-changed", (e) => {
         const sid = e.payload?.sessionId;
         if (!sid) return;
+        // 事件已带来最新数据，唤醒兜底轮询并重置退避
+        pollNudgeRef.current += 1;
         agentSessionStore
           .list()
           .then((list) => alive && setSessions(list))
@@ -346,41 +353,58 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
     };
   }, [sessionId]);
 
-  // 兜底轮询：跨窗口事件可能延迟或丢失，保证 1 秒内同步桌宠写入的消息
+  // 兜底轮询：跨窗口事件可能延迟或丢失。平时按指数退避到 8 秒一次，
+  // 收到事件、页面重新可见或数据真的发生变化时立即回到 1 秒。
   useEffect(() => {
     if (!sessionId) return;
     let alive = true;
-    const tick = () => {
-      if (document.visibilityState !== "visible" || busyRef.current) return;
-      agentSessionStore
-        .load(sessionId)
-        .then((list) => {
+    let timer = 0;
+    let delay = 1000;
+    let seenNudge = pollNudgeRef.current;
+    const tick = async () => {
+      if (!alive) return;
+      if (pollNudgeRef.current !== seenNudge) {
+        seenNudge = pollNudgeRef.current;
+        delay = 1000;
+      }
+      if (document.visibilityState === "visible" && !busyRef.current) {
+        try {
+          const [list, sessionList] = await Promise.all([
+            agentSessionStore.load(sessionId),
+            agentSessionStore.list(),
+          ]);
           if (!alive) return;
           const next = list.filter((m) => m.role !== "system");
-          setMessages((prev) =>
-            prev.length === next.length && prev[prev.length - 1]?.id === next[next.length - 1]?.id
-              ? prev
-              : next,
+          const prev = messagesRef.current;
+          if (
+            prev.length !== next.length ||
+            (prev.length > 0 && prev[prev.length - 1]?.id !== next[next.length - 1]?.id)
+          ) {
+            setMessages(next);
+            delay = 1000;
+          }
+          setSessions((old) =>
+            old.length === sessionList.length &&
+            old.every((s, i) => s.id === sessionList[i].id && s.title === sessionList[i].title)
+              ? old
+              : sessionList,
           );
-        })
-        .catch(() => undefined);
-      agentSessionStore
-        .list()
-        .then((list) => {
-          if (!alive) return;
-          setSessions((prev) =>
-            prev.length === list.length &&
-            prev.every((s, i) => s.id === list[i].id && s.title === list[i].title)
-              ? prev
-              : list,
-          );
-        })
-        .catch(() => undefined);
+        } catch {
+          /* 轮询失败保持静默，按退避间隔重试 */
+        }
+      }
+      delay = Math.min(Math.round(delay * 1.5), 8000);
+      timer = window.setTimeout(tick, delay);
     };
-    const timer = window.setInterval(tick, 1000);
+    timer = window.setTimeout(tick, delay);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") pollNudgeRef.current += 1;
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [sessionId]);
 

@@ -143,7 +143,7 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
         .map_err(|_| "复制失败".to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clipboard_status(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let paused_until = db::get_setting(&conn, "clipboard_paused_until").unwrap_or_default();
@@ -160,14 +160,14 @@ pub fn clipboard_status(state: State<'_, AppState>) -> Result<Value, String> {
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clipboard_note_seen(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     db::set_setting(&conn, "clipboard_notice_seen", "true").ok();
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clipboard_list(state: State<'_, AppState>, q: Option<String>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let mut sql = String::from("SELECT id, content, truncated, pinned, created_at FROM clipboard");
@@ -208,7 +208,7 @@ pub fn clipboard_list(state: State<'_, AppState>, q: Option<String>) -> Result<V
     Ok(json!(rows.flatten().collect::<Vec<_>>()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clipboard_copy(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let content: String = conn
@@ -227,7 +227,7 @@ pub fn clipboard_copy(state: State<'_, AppState>, id: String) -> Result<Value, S
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clipboard_copy_text(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -279,7 +279,7 @@ pub fn clipboard_copy_text(
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clipboard_pin(state: State<'_, AppState>, id: String, pinned: bool) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     if pinned {
@@ -298,7 +298,7 @@ pub fn clipboard_pin(state: State<'_, AppState>, id: String, pinned: bool) -> Re
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clipboard_delete(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("DELETE FROM clipboard WHERE id=?1", params![id])
@@ -306,14 +306,14 @@ pub fn clipboard_delete(state: State<'_, AppState>, id: String) -> Result<Value,
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clipboard_clear(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("DELETE FROM clipboard", []).ok();
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clipboard_pause(state: State<'_, AppState>, minutes: i64) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let until = pause_until(minutes);
@@ -321,14 +321,14 @@ pub fn clipboard_pause(state: State<'_, AppState>, minutes: i64) -> Result<Value
     Ok(json!({ "paused_until": until }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clipboard_resume(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     db::set_setting(&conn, "clipboard_paused_until", "").ok();
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clipboard_set_enabled(state: State<'_, AppState>, enabled: bool, clear: bool) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     db::set_setting(&conn, "clipboard_enabled", if enabled { "true" } else { "false" }).ok();
@@ -338,7 +338,7 @@ pub fn clipboard_set_enabled(state: State<'_, AppState>, enabled: bool, clear: b
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clipboard_clear_last_if_sensitive(state: State<'_, AppState>) -> Result<Value, String> {
     let last = state.last_sensitive.lock().unwrap().clone();
     if let Some(text) = last {

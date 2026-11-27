@@ -38,7 +38,7 @@ fn path_meta(path: &str) -> (String, String, i64) {
     (name, ext, size)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn file_list(state: State<'_, AppState>, q: Option<String>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let mut stmt = conn
@@ -74,7 +74,7 @@ pub struct FileAddItem {
     pub name: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn file_add(state: State<'_, AppState>, items: Vec<FileAddItem>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let now = util::now();
@@ -117,7 +117,7 @@ pub fn file_add(state: State<'_, AppState>, items: Vec<FileAddItem>) -> Result<V
     Ok(json!(added))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn file_update(state: State<'_, AppState>, id: String, payload: Value) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let current: (String, String) = conn
@@ -167,7 +167,7 @@ pub fn file_update(state: State<'_, AppState>, id: String, payload: Value) -> Re
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn file_delete(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute(
@@ -178,7 +178,7 @@ pub fn file_delete(state: State<'_, AppState>, id: String) -> Result<Value, Stri
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn file_restore(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("UPDATE files SET deleted_at = NULL WHERE id = ?1", params![id])
@@ -186,7 +186,7 @@ pub fn file_restore(state: State<'_, AppState>, id: String) -> Result<Value, Str
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn file_purge(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("DELETE FROM files WHERE id = ?1", params![id])
@@ -203,7 +203,7 @@ fn file_path_of(conn: &Connection, id: &str) -> Result<String, String> {
     .map_err(|_| "文件记录不存在".to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn file_open(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let path = file_path_of(&conn, &id)?;
@@ -219,7 +219,7 @@ pub fn file_open(state: State<'_, AppState>, id: String) -> Result<Value, String
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn file_reveal(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let path = file_path_of(&conn, &id)?;
@@ -228,7 +228,7 @@ pub fn file_reveal(state: State<'_, AppState>, id: String) -> Result<Value, Stri
 }
 
 /// 读取本地文件为 base64，用于前端解析导入（仅在导入流程使用）
-#[tauri::command]
+#[tauri::command(async)]
 pub fn file_read_base64(path: String) -> Result<String, String> {
     let p = Path::new(&path);
     if !p.is_file() {

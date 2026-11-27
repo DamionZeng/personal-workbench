@@ -3,7 +3,7 @@ import { Clipboard as ClipboardIcon, Copy, Pin, PinOff, Play, Search, Trash2 } f
 import { api } from "../api";
 import { useApp } from "../store";
 import type { ClipboardItem } from "../types";
-import { cn, relativeTime } from "../utils";
+import { cn, relativeTime, useDebounced } from "../utils";
 import { Confirm, Modal, Switch } from "../components/Common";
 
 type Status = {
@@ -16,12 +16,13 @@ type Status = {
 };
 
 export function ClipboardPage() {
-  const dataVersion = useApp((s) => s.dataVersion);
+  const clipboardVersion = useApp((s) => s.versions.clipboard);
   const bump = useApp((s) => s.bump);
   const toast = useApp((s) => s.toast);
   const [status, setStatus] = useState<Status | null>(null);
   const [items, setItems] = useState<ClipboardItem[]>([]);
-  const [q, setQ] = useState("");
+  const [qInput, setQInput] = useState("");
+  const q = useDebounced(qInput);
   const [confirmClear, setConfirmClear] = useState(false);
   const [askDisable, setAskDisable] = useState(false);
   const [pauseOpen, setPauseOpen] = useState(false);
@@ -38,7 +39,7 @@ export function ClipboardPage() {
 
   useEffect(() => {
     load();
-  }, [q, dataVersion]);
+  }, [q, clipboardVersion]);
 
   const enable = async (on: boolean) => {
     if (!on) {
@@ -46,14 +47,14 @@ export function ClipboardPage() {
       return;
     }
     await api.clipboardSetEnabled(true, false);
-    bump();
+    bump("clipboard");
     toast("剪贴板历史已开启", "success");
   };
 
   const pauseFor = async (minutes: number) => {
     setPauseOpen(false);
     await api.clipboardPause(minutes);
-    bump();
+    bump("clipboard");
     toast(`已暂停记录 ${minutes >= 480 ? "到今日结束" : `${minutes} 分钟`}`, "info");
   };
 
@@ -85,8 +86,8 @@ export function ClipboardPage() {
               className="input"
               style={{ paddingLeft: 32 }}
               placeholder="搜索剪贴板"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
+              value={qInput}
+              onChange={(e) => setQInput(e.target.value)}
             />
           </div>
           <div className="spacer" />
@@ -99,7 +100,7 @@ export function ClipboardPage() {
                 className="btn sm"
                 onClick={async () => {
                   await api.clipboardResume();
-                  bump();
+                  bump("clipboard");
                   toast("已恢复记录", "success");
                 }}
               >
@@ -166,7 +167,7 @@ export function ClipboardPage() {
                     onClick={async () => {
                       try {
                         await api.clipboardPin(it.id, it.pinned !== 1);
-                        bump();
+                        bump("clipboard");
                       } catch (e) {
                         toast(String(e), "error");
                       }
@@ -179,7 +180,7 @@ export function ClipboardPage() {
                     title="删除"
                     onClick={async () => {
                       await api.clipboardDelete(it.id);
-                      bump();
+                      bump("clipboard");
                     }}
                   >
                     <Trash2 size={14} />
@@ -200,7 +201,7 @@ export function ClipboardPage() {
           onClose={() => setConfirmClear(false)}
           onConfirm={async () => {
             await api.clipboardClear();
-            bump();
+            bump("clipboard");
             toast("已清空未固定记录", "info");
           }}
         />
@@ -218,7 +219,7 @@ export function ClipboardPage() {
                 onClick={async () => {
                   await api.clipboardSetEnabled(false, false);
                   setAskDisable(false);
-                  bump();
+                  bump("clipboard");
                   toast("已关闭，已有记录保留", "info");
                 }}
               >
@@ -229,7 +230,7 @@ export function ClipboardPage() {
                 onClick={async () => {
                   await api.clipboardSetEnabled(false, true);
                   setAskDisable(false);
-                  bump();
+                  bump("clipboard");
                   toast("已关闭并清空记录", "info");
                 }}
               >

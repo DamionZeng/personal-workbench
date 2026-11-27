@@ -109,13 +109,13 @@ pub fn status_value(conn: &Connection, state: &AppState) -> Value {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_status(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     Ok(status_value(&conn, &state))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_init(state: State<'_, AppState>, password: String) -> Result<Value, String> {
     if password.chars().count() < 6 {
         return Err("主密码至少 6 个字符".to_string());
@@ -147,7 +147,7 @@ pub fn vault_init(state: State<'_, AppState>, password: String) -> Result<Value,
     Ok(status_value(&conn, &state))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_unlock(state: State<'_, AppState>, password: String) -> Result<Value, String> {
     let wait = cooldown_secs(&state);
     if wait > 0 {
@@ -198,14 +198,14 @@ pub fn vault_unlock(state: State<'_, AppState>, password: String) -> Result<Valu
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_lock(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
     crate::lock_vault(&app, &state);
     let conn = state.db.lock().unwrap();
     Ok(status_value(&conn, &state))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_change_password(
     state: State<'_, AppState>,
     old_password: String,
@@ -342,20 +342,20 @@ pub fn vault_list_inner(conn: &Connection, state: &AppState) -> Result<Vec<Value
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_list(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let items = vault_list_inner(&conn, &state)?;
     Ok(json!(items))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_get(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     load_payload(&id, &conn, &state)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_save(state: State<'_, AppState>, item: Value) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     if !is_unlocked(&state) {
@@ -409,7 +409,7 @@ pub fn vault_save(state: State<'_, AppState>, item: Value) -> Result<Value, Stri
     load_payload(&id, &conn, &state)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_delete(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute(
@@ -425,7 +425,7 @@ pub fn vault_delete(state: State<'_, AppState>, id: String) -> Result<Value, Str
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_restore(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute(
@@ -437,7 +437,7 @@ pub fn vault_restore(state: State<'_, AppState>, id: String) -> Result<Value, St
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_purge(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("DELETE FROM vault_items WHERE id = ?1", params![id])
@@ -450,7 +450,7 @@ pub fn vault_purge(state: State<'_, AppState>, id: String) -> Result<Value, Stri
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn vault_recent(state: State<'_, AppState>, limit: i64) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     if !is_unlocked(&state) {

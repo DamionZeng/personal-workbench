@@ -138,7 +138,7 @@ export default function App() {
           () => {
             refreshVault();
             useApp.getState().clearCountdown();
-            bump();
+            bump("vault");
             toast("保险库已锁定", "info");
           },
         ],
@@ -185,7 +185,7 @@ export default function App() {
         [
           "clipboard-changed",
           () => {
-            bump();
+            bump("clipboard");
           },
         ],
         ["clipboard-skipped", () => toast("已跳过疑似密码内容", "info")],
@@ -305,7 +305,7 @@ export default function App() {
       /* ignore */
     }
     setFirstNotice(false);
-    bump();
+    bump("clipboard");
   };
 
   return (

@@ -15,6 +15,40 @@ interface Countdown {
   startedAt: number;
 }
 
+/** 数据域：各页面只订阅自己关心的域，避免一处变更触发全量重拉 */
+export type DataDomain =
+  | "tasks"
+  | "notes"
+  | "vault"
+  | "expiry"
+  | "clipboard"
+  | "reminders"
+  | "settings"
+  | "resources"
+  | "agent";
+
+const DOMAINS: DataDomain[] = [
+  "tasks",
+  "notes",
+  "vault",
+  "expiry",
+  "clipboard",
+  "reminders",
+  "settings",
+  "resources",
+  "agent",
+];
+
+function emptyVersions(): Record<DataDomain, number> {
+  return DOMAINS.reduce(
+    (acc, d) => {
+      acc[d] = 0;
+      return acc;
+    },
+    {} as Record<DataDomain, number>,
+  );
+}
+
 interface AppStore {
   view: View;
   setView: (v: View) => void;
@@ -34,8 +68,9 @@ interface AppStore {
   toast: (text: string, type?: ToastItem["type"], action?: ToastItem["action"]) => void;
   dismiss: (id: number) => void;
 
-  dataVersion: number;
-  bump: () => void;
+  versions: Record<DataDomain, number>;
+  /** 不传参数表示所有数据域都失效（用于整体导入、数据目录切换等） */
+  bump: (domain?: DataDomain | DataDomain[]) => void;
 
   unlocking: boolean;
   setUnlocking: (v: boolean) => void;
@@ -136,8 +171,15 @@ export const useApp = create<AppStore>((set, get) => ({
   },
   dismiss: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
 
-  dataVersion: 0,
-  bump: () => set({ dataVersion: get().dataVersion + 1 }),
+  versions: emptyVersions(),
+  bump: (domain) => {
+    const targets = domain === undefined ? DOMAINS : Array.isArray(domain) ? domain : [domain];
+    set((s) => {
+      const next = { ...s.versions };
+      for (const d of targets) next[d] = (next[d] ?? 0) + 1;
+      return { versions: next };
+    });
+  },
 
   unlocking: false,
   setUnlocking: (unlocking) => set({ unlocking }),

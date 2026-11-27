@@ -26,7 +26,7 @@ fn plain_path(path: &Path) -> String {
     plain_path_str(&path.to_string_lossy())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_get(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let mut map = serde_json::Map::new();
@@ -83,7 +83,7 @@ fn validate_setting(key: &str, value: &str) -> Result<(), String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn settings_set(state: State<'_, AppState>, key: String, value: String) -> Result<Value, String> {
     validate_setting(&key, &value)?;
     let conn = state.db.lock().unwrap();
@@ -91,7 +91,7 @@ pub fn settings_set(state: State<'_, AppState>, key: String, value: String) -> R
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn app_info(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
     let custom = app
         .path()
@@ -106,7 +106,7 @@ pub fn app_info(app: AppHandle, state: State<'_, AppState>) -> Result<Value, Str
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<Value, String> {
     let manager = app.autolaunch();
     if enabled {
@@ -117,7 +117,7 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<Value, String> {
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn quick_capture_save(app: AppHandle, state: State<'_, AppState>, payload: Value) -> Result<Value, String> {
     let kind = payload.get("kind").and_then(|v| v.as_str()).unwrap_or("task");
     let title = payload.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -176,7 +176,7 @@ pub fn quick_capture_save(app: AppHandle, state: State<'_, AppState>, payload: V
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn quick_capture_undo(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
     let last = state.last_capture.lock().unwrap().clone();
     if let Some((kind, id)) = last {
@@ -200,8 +200,9 @@ pub fn quick_capture_undo(app: AppHandle, state: State<'_, AppState>) -> Result<
 
 // ---------------- 备份 ----------------
 
-fn data_tables() -> [&'static str; 9] {
-    [
+/// 备份与导入涉及的全部数据表（新增表需同步补充，避免恢复后数据缺失）
+fn data_tables() -> &'static [&'static str] {
+    &[
         "lists",
         "tasks",
         "notes",
@@ -211,7 +212,55 @@ fn data_tables() -> [&'static str; 9] {
         "vault_items",
         "expiry_items",
         "settings",
+        "clipboard",
+        "reminders",
+        "files",
+        "sheet_tables",
+        "sheet_rows",
+        "agent_sessions",
+        "agent_messages",
+        "mcp_servers",
+        "skills",
+        "skill_files",
     ]
+}
+
+/// 合并模式下以较新记录为准的表
+fn newer_wins_tables() -> &'static [&'static str] {
+    &["tasks", "notes", "vault_items", "expiry_items"]
+}
+
+fn src_table_exists(conn: &Connection, table: &str) -> bool {
+    conn.query_row(
+        "SELECT COUNT(*) FROM src.sqlite_master WHERE type='table' AND name=?1",
+        params![table],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .unwrap_or(false)
+}
+
+fn table_columns(conn: &Connection, schema: &str, table: &str) -> Vec<String> {
+    let sql = format!("PRAGMA {}.table_info('{}')", schema, table);
+    let mut stmt = match conn.prepare(&sql) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let rows = match stmt.query_map([], |r| r.get::<_, String>(1)) {
+        Ok(rows) => rows,
+        Err(_) => return Vec::new(),
+    };
+    rows.flatten().collect()
+}
+
+/// 备份可能来自旧版本，仅复制主库与备份库共有的列，避免列数不匹配导致导入失败
+fn common_columns(conn: &Connection, table: &str) -> Vec<String> {
+    let main_cols = table_columns(conn, "main", table);
+    let src_cols = table_columns(conn, "src", table);
+    main_cols
+        .into_iter()
+        .filter(|c| src_cols.iter().any(|s| s == c))
+        .collect()
 }
 
 fn snapshot_path(data_dir: &Path) -> PathBuf {
@@ -225,6 +274,31 @@ fn snapshot_path(data_dir: &Path) -> PathBuf {
 
 fn marker_path(data_dir: &Path) -> PathBuf {
     data_dir.join("import.marker")
+}
+
+/// 导入前快照的保留份数，避免每次导入都留下整库文件
+const MAX_IMPORT_SNAPSHOTS: usize = 10;
+
+fn prune_import_snapshots(dir: &Path) {
+    let read = match fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let mut items: Vec<(std::time::SystemTime, PathBuf)> = read
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with("snapshot-") || !name.ends_with(".db") {
+                return None;
+            }
+            let time = entry.metadata().and_then(|m| m.modified()).ok()?;
+            Some((time, entry.path()))
+        })
+        .collect();
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in items.into_iter().skip(MAX_IMPORT_SNAPSHOTS) {
+        fs::remove_file(path).ok();
+    }
 }
 
 fn vacuum_into(conn: &Connection, path: &Path) -> Result<(), String> {
@@ -388,7 +462,7 @@ fn verify_password(conn: &Connection, password: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn backup_export(app: AppHandle, state: State<'_, AppState>, path: String, password: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     verify_password(&conn, &password)?;
@@ -489,7 +563,7 @@ fn inspect_db(path: &Path) -> Result<Value, String> {
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn backup_inspect(state: State<'_, AppState>, path: String, password: String) -> Result<Value, String> {
     let (bytes, skills) = decrypt_backup(&path, &password)?;
     let tmp = state.data_dir.join("inspect-tmp.db");
@@ -511,15 +585,36 @@ fn apply_import(conn: &Connection, tmp: &Path, mode: &str) -> Result<(), String>
     conn.execute("ATTACH DATABASE ?1 AS src", params![tmp.to_string_lossy()])
         .map_err(|e| e.to_string())?;
     let result = (|| -> Result<(), String> {
-        for table in data_tables() {
-            if mode == "overwrite" {
-                conn.execute(&format!("DELETE FROM main.{}", table), [])
+        // 整个导入放入单个事务，任一步失败整体回滚，避免留下半套脏数据
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| format!("开启导入事务失败：{}", e))?;
+        let inner = (|| -> Result<(), String> {
+            for table in data_tables() {
+                // 旧备份可能没有该表，缺失时跳过，避免覆盖模式清空主库现有数据
+                if !src_table_exists(conn, table) {
+                    continue;
+                }
+                let cols = common_columns(conn, table);
+                if cols.is_empty() {
+                    continue;
+                }
+                let col_list = cols.join(", ");
+                if mode == "overwrite" {
+                    conn.execute(&format!("DELETE FROM main.{}", table), [])
+                        .map_err(|e| e.to_string())?;
+                    conn.execute(
+                        &format!(
+                            "INSERT INTO main.{table} ({cols}) SELECT {cols} FROM src.{table}",
+                            table = table,
+                            cols = col_list
+                        ),
+                        [],
+                    )
                     .map_err(|e| e.to_string())?;
-                conn.execute(&format!("INSERT INTO main.{} SELECT * FROM src.{}", table, table), [])
-                    .map_err(|e| e.to_string())?;
-            } else {
-                match table {
-                    "tasks" | "notes" | "vault_items" | "expiry_items" => {
+                } else {
+                    // 合并模式：部分表以较新记录为准，其余仅补齐缺失记录
+                    if newer_wins_tables().contains(table) && cols.iter().any(|c| c == "updated_at")
+                    {
                         conn.execute(
                             &format!(
                                 "DELETE FROM main.{t} WHERE id IN (SELECT s.id FROM src.{t} s JOIN main.{t} m ON m.id=s.id WHERE s.updated_at > m.updated_at)",
@@ -528,54 +623,35 @@ fn apply_import(conn: &Connection, tmp: &Path, mode: &str) -> Result<(), String>
                             [],
                         )
                         .map_err(|e| e.to_string())?;
-                        conn.execute(
-                            &format!(
-                                "INSERT OR IGNORE INTO main.{} SELECT * FROM src.{}",
-                                table, table
-                            ),
-                            [],
-                        )
-                        .map_err(|e| e.to_string())?;
                     }
-                    _ => {
-                        conn.execute(
-                            &format!(
-                                "INSERT OR IGNORE INTO main.{} SELECT * FROM src.{}",
-                                table, table
-                            ),
-                            [],
-                        )
-                        .map_err(|e| e.to_string())?;
-                    }
+                    conn.execute(
+                        &format!(
+                            "INSERT OR IGNORE INTO main.{table} ({cols}) SELECT {cols} FROM src.{table}",
+                            table = table,
+                            cols = col_list
+                        ),
+                        [],
+                    )
+                    .map_err(|e| e.to_string())?;
                 }
             }
-        }
-        // 技能索引表单独处理（旧备份可能没有该表）
-        let has_skills: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM src.sqlite_master WHERE type='table' AND name='skills'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if has_skills > 0 {
-            if mode == "overwrite" {
-                conn.execute("DELETE FROM main.skills", [])
-                    .map_err(|e| e.to_string())?;
-                conn.execute("INSERT INTO main.skills SELECT * FROM src.skills", [])
-                    .map_err(|e| e.to_string())?;
-            } else {
-                conn.execute("INSERT OR IGNORE INTO main.skills SELECT * FROM src.skills", [])
-                    .map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        match inner {
+            Ok(_) => conn
+                .execute_batch("COMMIT")
+                .map_err(|e| format!("提交导入失败：{}", e)),
+            Err(e) => {
+                conn.execute_batch("ROLLBACK").ok();
+                Err(e)
             }
         }
-        Ok(())
     })();
     conn.execute("DETACH DATABASE src", []).ok();
     result
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn backup_import(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -603,6 +679,7 @@ pub fn backup_import(
         return Err(format!("生成快照失败：{}", e));
     }
     fs::write(marker_path(&state.data_dir), snap.to_string_lossy().as_bytes()).ok();
+    prune_import_snapshots(&state.data_dir.join("snapshots"));
     let apply_result = apply_import(&conn, &tmp, &mode);
     fs::remove_file(&tmp).ok();
     match apply_result {
@@ -629,14 +706,14 @@ pub fn backup_import(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn backup_dir_default(state: State<'_, AppState>) -> Result<String, String> {
     let dir = state.data_dir.join("backups");
     fs::create_dir_all(&dir).ok();
     Ok(plain_path(&dir))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_avatar(state: State<'_, AppState>, path: String) -> Result<String, String> {
     let src = PathBuf::from(&path);
     let ext = src
@@ -668,7 +745,7 @@ pub fn save_avatar(state: State<'_, AppState>, path: String) -> Result<String, S
     Ok(plain_path(&dest))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_dir(app: AppHandle, path: String) -> Result<Value, String> {
     let dir = PathBuf::from(&path);
     if !dir.exists() {
@@ -794,7 +871,7 @@ fn finish_switch(app: &AppHandle) -> Result<Value, String> {
     relaunch(app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_data_dir(
     app: AppHandle,
     state: State<'_, AppState>,

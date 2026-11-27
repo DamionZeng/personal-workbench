@@ -1,9 +1,10 @@
 import { api } from "../api";
 import { useApp } from "../store";
+import type { DataDomain } from "../store";
 import type { ToolSpec } from "./types";
 
-/** 写操作后通知页面刷新 */
-const bump = () => useApp.getState().bump();
+/** 写操作后只刷新受影响的数据域 */
+const bump = (domain: DataDomain | DataDomain[]) => useApp.getState().bump(domain);
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
   type: "object",
@@ -188,7 +189,7 @@ export const TOOLS: ToolSpec[] = [
     summarize: (a) => `恢复任务 ${str(a.id)}`,
     run: async (a) => {
       const res = await api.taskRestore(str(a.id));
-      bump();
+      bump("tasks");
       return res;
     },
   },
@@ -264,7 +265,7 @@ export const TOOLS: ToolSpec[] = [
     summarize: (a) => `${a.pinned ? "置顶" : "取消置顶"}备忘 ${str(a.id)}`,
     run: async (a) => {
       const res = await api.notePin(str(a.id), Boolean(a.pinned));
-      bump();
+      bump("notes");
       return res;
     },
   },
@@ -276,7 +277,7 @@ export const TOOLS: ToolSpec[] = [
     summarize: (a) => `恢复备忘 ${str(a.id)}`,
     run: async (a) => {
       const res = await api.noteRestore(str(a.id));
-      bump();
+      bump("notes");
       return res;
     },
   },
@@ -375,7 +376,7 @@ export const TOOLS: ToolSpec[] = [
       if ("title" in a) payload.title = str(a.title);
       if ("tags" in a) payload.tags = strList(a.tags);
       const res = await api.sheetUpdate(str(a.id), payload);
-      bump();
+      bump("resources");
       return res;
     },
   },
@@ -391,7 +392,7 @@ export const TOOLS: ToolSpec[] = [
     run: async (a) => {
       const cells = (a.cells && typeof a.cells === "object" ? a.cells : {}) as Record<string, string>;
       const res = await api.sheetRowUpdate(str(a.row_id), cells);
-      bump();
+      bump("resources");
       return res;
     },
   },
@@ -403,7 +404,7 @@ export const TOOLS: ToolSpec[] = [
     summarize: (a) => `删除表格行 ${str(a.row_id)}`,
     run: async (a) => {
       const res = await api.sheetRowDelete(str(a.row_id));
-      bump();
+      bump("resources");
       return res;
     },
   },
@@ -415,7 +416,7 @@ export const TOOLS: ToolSpec[] = [
     summarize: (a) => `删除表格 ${str(a.id)}`,
     run: async (a) => {
       const res = await api.sheetDelete(str(a.id));
-      bump();
+      bump("resources");
       return res;
     },
   },
@@ -519,7 +520,7 @@ export const TOOLS: ToolSpec[] = [
       if ("notes" in a) payload.notes = str(a.notes);
       if ("tags" in a) payload.tags = strList(a.tags);
       const res = await api.fileUpdate(str(a.id), payload);
-      bump();
+      bump("resources");
       return res;
     },
   },
@@ -602,7 +603,7 @@ export const TOOLS: ToolSpec[] = [
     summarize: (a) => `标记提醒已读 ${str(a.id)}`,
     run: async (a) => {
       const res = await api.reminderRead(str(a.id));
-      bump();
+      bump("reminders");
       return res;
     },
   },
@@ -614,7 +615,7 @@ export const TOOLS: ToolSpec[] = [
     summarize: () => "全部提醒标记已读",
     run: async () => {
       const res = await api.reminderReadAll();
-      bump();
+      bump("reminders");
       return res;
     },
   },
@@ -626,7 +627,7 @@ export const TOOLS: ToolSpec[] = [
     summarize: (a) => `删除提醒 ${str(a.id)}`,
     run: async (a) => {
       const res = await api.reminderDelete(str(a.id));
-      bump();
+      bump("reminders");
       return res;
     },
   },
@@ -651,7 +652,7 @@ export const TOOLS: ToolSpec[] = [
     summarize: (a) => `${a.pinned ? "置顶" : "取消置顶"}剪贴板记录`,
     run: async (a) => {
       const res = await api.clipboardPin(str(a.id), Boolean(a.pinned));
-      bump();
+      bump("clipboard");
       return res;
     },
   },
@@ -671,7 +672,7 @@ export const TOOLS: ToolSpec[] = [
     summarize: () => "删除剪贴板记录",
     run: async (a) => {
       const res = await api.clipboardDelete(str(a.id));
-      bump();
+      bump("clipboard");
       return res;
     },
   },
@@ -683,7 +684,7 @@ export const TOOLS: ToolSpec[] = [
     summarize: () => "清空剪贴板历史",
     run: async () => {
       const res = await api.clipboardClear();
-      bump();
+      bump("clipboard");
       return res;
     },
   },
@@ -733,7 +734,7 @@ export const TOOLS: ToolSpec[] = [
         notes: str(a.notes),
         tags: strList(a.tags),
       });
-      bump();
+      bump("expiry");
       return res;
     },
   },
@@ -761,7 +762,7 @@ export const TOOLS: ToolSpec[] = [
         notes: str(pick(a, "notes", cur.notes)),
         tags: "tags" in a ? strList(a.tags) : cur.tags,
       });
-      bump();
+      bump("expiry");
       return res;
     },
   },
@@ -777,7 +778,7 @@ export const TOOLS: ToolSpec[] = [
         throw new Error("未找到该到期事项（保险库内容不可删除）");
       }
       const res = await api.expiryDelete(str(a.id));
-      bump();
+      bump("expiry");
       return res;
     },
   },
@@ -824,7 +825,7 @@ export const TOOLS: ToolSpec[] = [
     run: async (a) => {
       const res = await api.listDelete(str(a.id));
       await useApp.getState().refreshMeta();
-      bump();
+      bump("tasks");
       return res;
     },
   },
@@ -869,7 +870,7 @@ export const TOOLS: ToolSpec[] = [
     run: async (a) => {
       const res = await api.tagDelete(str(a.id));
       await useApp.getState().refreshMeta();
-      bump();
+      bump(["tasks", "notes"]);
       return res;
     },
   },

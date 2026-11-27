@@ -33,7 +33,7 @@ import { api } from "../api";
 import { useApp } from "../store";
 import type { DashboardData, Tag, View } from "../types";
 import { daysLabel, relativeTime, todayStr } from "../utils";
-import { Empty } from "../components/Common";
+import { Empty, ErrorState } from "../components/Common";
 
 const COLS = 12;
 const ROW_H = 64;
@@ -303,7 +303,7 @@ export function Dashboard({ unread = 0 }: { unread?: number }) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [tags, setTags] = useState<Tag[]>([]);
   const [range, setRange] = useState(7);
-  const dataVersion = useApp((s) => s.dataVersion);
+  const versions = useApp((s) => s.versions);
   const bump = useApp((s) => s.bump);
   const setView = useApp((s) => s.setView);
   const setResourceSeed = useApp((s) => s.setResourceSeed);
@@ -335,6 +335,8 @@ export function Dashboard({ unread = 0 }: { unread?: number }) {
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [dragTaskId, setDragTaskId] = useState<string | null>(null);
   const [overTaskId, setOverTaskId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [reloadNonce, setReloadNonce] = useState(0);
   const addTaskRef = useRef<HTMLInputElement>(null);
 
   const layoutRef = useRef(layout);
@@ -392,18 +394,30 @@ export function Dashboard({ unread = 0 }: { unread?: number }) {
   }, [layout, colW, rowH, dragId]);
 
   useEffect(() => {
+    let alive = true;
     api
       .dashboard(range)
-      .then(setData)
-      .catch(() => undefined);
-  }, [dataVersion, range]);
+      .then((d) => {
+        if (!alive) return;
+        setData(d);
+        setLoadError("");
+      })
+      .catch((e) => {
+        if (alive) setLoadError(String(e));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [versions, range, reloadNonce]);
 
   useEffect(() => {
     api
       .tags()
       .then(setTags)
-      .catch(() => undefined);
-  }, [dataVersion]);
+      .catch(() => {
+        /* 标签仅用于筛选，失败不影响主内容 */
+      });
+  }, [versions]);
 
   useEffect(() => {
     if (!menuFor) return;
@@ -417,7 +431,7 @@ export function Dashboard({ unread = 0 }: { unread?: number }) {
   const toggle = async (id: string, done: boolean) => {
     try {
       await api.taskToggle(id, done);
-      bump();
+      bump("tasks");
     } catch (e) {
       toast(String(e), "error");
     }
@@ -429,7 +443,7 @@ export function Dashboard({ unread = 0 }: { unread?: number }) {
     try {
       await api.taskCreate({ title, due_date: todayStr(), status: "todo" });
       setNewTaskTitle("");
-      bump();
+      bump("tasks");
       requestAnimationFrame(() => addTaskRef.current?.focus());
     } catch (e) {
       toast(String(e), "error");
@@ -463,7 +477,7 @@ export function Dashboard({ unread = 0 }: { unread?: number }) {
       await api.taskReorder(source, sortOrder);
     } catch (e) {
       toast(String(e), "error");
-      bump();
+      bump("tasks");
     }
   };
 
@@ -591,7 +605,11 @@ export function Dashboard({ unread = 0 }: { unread?: number }) {
   if (!data) {
     return (
       <div className="page">
-        <Empty title="正在加载…" />
+        {loadError ? (
+          <ErrorState message={loadError} onRetry={() => setReloadNonce((n) => n + 1)} />
+        ) : (
+          <Empty title="正在加载…" />
+        )}
       </div>
     );
   }

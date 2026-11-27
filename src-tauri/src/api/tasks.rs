@@ -92,7 +92,7 @@ fn sort_tasks(tasks: &mut Vec<Value>, sort: &str) {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn task_list(state: State<'_, AppState>, filter: Value) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let view = filter.get("view").and_then(|v| v.as_str()).unwrap_or("today");
@@ -192,7 +192,7 @@ pub fn task_list(state: State<'_, AppState>, filter: Value) -> Result<Value, Str
     Ok(json!(tasks))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn task_get(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let mut tasks = query_tasks(
@@ -226,7 +226,7 @@ fn tags_from(value: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn task_create(state: State<'_, AppState>, payload: Value) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let title = payload
@@ -276,7 +276,7 @@ pub fn task_create(state: State<'_, AppState>, payload: Value) -> Result<Value, 
     Ok(task)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn task_update(state: State<'_, AppState>, id: String, payload: Value) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let existing: Option<String> = conn
@@ -329,7 +329,7 @@ pub fn task_update(state: State<'_, AppState>, id: String, payload: Value) -> Re
     Ok(task)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn task_toggle(state: State<'_, AppState>, id: String, done: bool) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let now = util::now();
@@ -381,7 +381,7 @@ pub fn task_toggle(state: State<'_, AppState>, id: String, done: bool) -> Result
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn task_delete(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute(
@@ -397,7 +397,7 @@ pub fn task_delete(state: State<'_, AppState>, id: String) -> Result<Value, Stri
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn task_restore(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let list_id: Option<String> = conn
@@ -418,7 +418,7 @@ pub fn task_restore(state: State<'_, AppState>, id: String) -> Result<Value, Str
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn task_purge(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("DELETE FROM tasks WHERE id=?1", params![id])
@@ -431,7 +431,7 @@ pub fn task_purge(state: State<'_, AppState>, id: String) -> Result<Value, Strin
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn task_reorder(state: State<'_, AppState>, id: String, sort_order: f64) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute(
@@ -442,7 +442,7 @@ pub fn task_reorder(state: State<'_, AppState>, id: String, sort_order: f64) -> 
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lists_list(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let mut stmt = conn
@@ -465,7 +465,7 @@ pub fn lists_list(state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!(rows.filter_map(|x| x.ok()).collect::<Vec<_>>()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_create(state: State<'_, AppState>, name: String) -> Result<Value, String> {
     let name = name.trim().to_string();
     if name.is_empty() {
@@ -488,7 +488,7 @@ pub fn list_create(state: State<'_, AppState>, name: String) -> Result<Value, St
     Ok(json!({ "id": id, "name": name, "sort_order": order, "count": 0 }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_rename(state: State<'_, AppState>, id: String, name: String) -> Result<Value, String> {
     let name = name.trim().to_string();
     if name.is_empty() {
@@ -500,7 +500,7 @@ pub fn list_rename(state: State<'_, AppState>, id: String, name: String) -> Resu
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_delete(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("UPDATE tasks SET list_id=NULL WHERE list_id=?1", params![id])
@@ -510,7 +510,7 @@ pub fn list_delete(state: State<'_, AppState>, id: String) -> Result<Value, Stri
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trash_list(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let mut out: Vec<Value> = vec![];
@@ -607,7 +607,7 @@ pub fn trash_list(state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!(out))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trash_restore(state: State<'_, AppState>, id: String, record_type: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     match record_type.as_str() {
@@ -643,7 +643,7 @@ pub fn trash_restore(state: State<'_, AppState>, id: String, record_type: String
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn trash_purge(state: State<'_, AppState>, id: String, record_type: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     match record_type.as_str() {

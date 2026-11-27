@@ -52,7 +52,7 @@ fn note_tags(conn: &Connection, id: &str) -> Vec<String> {
     db::record_tags(conn, "note", id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn note_list(state: State<'_, AppState>, filter: Value) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let view = filter.get("view").and_then(|v| v.as_str()).unwrap_or("all");
@@ -102,7 +102,7 @@ pub fn note_list(state: State<'_, AppState>, filter: Value) -> Result<Value, Str
     Ok(json!(notes))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn note_get(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let mut stmt = conn
@@ -114,7 +114,7 @@ pub fn note_get(state: State<'_, AppState>, id: String) -> Result<Value, String>
     Ok(note)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn note_create(state: State<'_, AppState>, body: Option<String>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let id = util::new_id();
@@ -138,7 +138,7 @@ pub fn note_create(state: State<'_, AppState>, body: Option<String>) -> Result<V
     Ok(note)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn note_update(
     state: State<'_, AppState>,
     id: String,
@@ -167,7 +167,7 @@ pub fn note_update(
     Ok(note)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn note_set_pinned(state: State<'_, AppState>, id: String, pinned: bool) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute(
@@ -178,7 +178,7 @@ pub fn note_set_pinned(state: State<'_, AppState>, id: String, pinned: bool) -> 
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn note_delete(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute(
@@ -189,7 +189,7 @@ pub fn note_delete(state: State<'_, AppState>, id: String) -> Result<Value, Stri
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn note_restore(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("UPDATE notes SET deleted_at=NULL WHERE id=?1", params![id])
@@ -232,7 +232,7 @@ fn save_image_to_dir(dir: &std::path::Path, data: &str, ext: &str) -> Result<Str
     Ok(name)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn note_save_image(
     state: State<'_, AppState>,
     data: String,
@@ -269,7 +269,7 @@ fn extract_links(body: &str) -> Vec<String> {
     out
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn note_links(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let body: String = conn
@@ -303,7 +303,7 @@ pub fn note_links(state: State<'_, AppState>, id: String) -> Result<Value, Strin
     Ok(json!({ "outgoing": outgoing, "backlinks": backlinks }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn note_titles(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let mut stmt = conn
@@ -317,7 +317,7 @@ pub fn note_titles(state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!(rows.filter_map(|x| x.ok()).collect::<Vec<_>>()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tag_list(state: State<'_, AppState>) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     let mut stmt = conn
@@ -343,7 +343,7 @@ pub fn tag_list(state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!(rows.filter_map(|x| x.ok()).collect::<Vec<_>>()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tag_rename(state: State<'_, AppState>, id: String, name: String) -> Result<Value, String> {
     let name = name.trim().to_string();
     if name.is_empty() {
@@ -361,7 +361,7 @@ pub fn tag_rename(state: State<'_, AppState>, id: String, name: String) -> Resul
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tag_set_color(state: State<'_, AppState>, id: String, color: i64) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("UPDATE tags SET color=?1 WHERE id=?2", params![color, id])
@@ -369,7 +369,7 @@ pub fn tag_set_color(state: State<'_, AppState>, id: String, color: i64) -> Resu
     Ok(json!({ "ok": true }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tag_delete(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let conn = state.db.lock().unwrap();
     conn.execute("DELETE FROM record_tags WHERE tag_id=?1", params![id])

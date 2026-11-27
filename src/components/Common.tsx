@@ -14,6 +14,7 @@ import {
   EyeOff,
   Hash,
   Info,
+  RefreshCw,
   X,
 } from "lucide-react";
 import { useApp } from "../store";
@@ -983,6 +984,34 @@ export function Empty({ icon, title, hint }: { icon?: React.ReactNode; title: st
       {icon && <div className="big">{icon}</div>}
       <div>{title}</div>
       {hint && <div className="tiny">{hint}</div>}
+    </div>
+  );
+}
+
+/** 数据加载失败时的统一状态，避免页面永久停留在「正在加载」 */
+export function ErrorState({
+  message,
+  onRetry,
+}: {
+  message?: string;
+  onRetry?: () => void;
+}) {
+  return (
+    <div className="empty">
+      <div className="big" style={{ color: "var(--danger)" }}>
+        <AlertTriangle size={22} />
+      </div>
+      <div>加载失败</div>
+      {message && (
+        <div className="tiny" style={{ maxWidth: 460, wordBreak: "break-word" }}>
+          {message}
+        </div>
+      )}
+      {onRetry && (
+        <button className="btn sm" style={{ marginTop: 10 }} onClick={onRetry}>
+          <RefreshCw size={12} /> 重试
+        </button>
+      )}
     </div>
   );
 }

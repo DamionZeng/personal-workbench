@@ -37,7 +37,7 @@ export function Expiry() {
   const [tab, setTab] = useState<"expiry" | "subs">("expiry");
   const [data, setData] = useState<ExpiryPayload | null>(null);
   const [subs, setSubs] = useState<{ locked: boolean; items: VaultItem[] }>({ locked: false, items: [] });
-  const dataVersion = useApp((s) => s.dataVersion);
+  const expiryVersion = useApp((s) => s.versions.expiry);
   const tags = useApp((s) => s.tags);
   const refreshVault = useApp((s) => s.refreshVault);
   const bump = useApp((s) => s.bump);
@@ -70,7 +70,7 @@ export function Expiry() {
 
   useEffect(() => {
     load();
-  }, [dataVersion]);
+  }, [expiryVersion]);
 
   const openItems = data?.open ?? [];
   const secureItems = data?.secure ?? [];
@@ -91,7 +91,7 @@ export function Expiry() {
       if (edit.id) await api.expiryUpdate(edit.id, edit);
       else await api.expiryCreate(edit);
       setEdit(null);
-      bump();
+      bump("expiry");
       toast("已保存", "success");
     } catch (e) {
       toast(String(e), "error");
@@ -106,7 +106,7 @@ export function Expiry() {
       } else {
         await api.expiryDelete(confirm.id);
       }
-      bump();
+      bump("expiry");
       toast("已删除", "info");
     } catch (e) {
       toast(String(e), "error");
@@ -246,7 +246,7 @@ export function Expiry() {
                               title="生成任务"
                               onClick={async () => {
                                 await api.expiryToTask(it.id, it.kind);
-                                bump();
+                                bump("expiry");
                                 toast("已生成任务", "success");
                               }}
                             >
@@ -257,7 +257,7 @@ export function Expiry() {
                               title="归档"
                               onClick={async () => {
                                 await api.expiryArchive(it.id, it.kind);
-                                bump();
+                                bump("expiry");
                               }}
                             >
                               <Archive size={13} />
@@ -385,7 +385,7 @@ export function Expiry() {
                               className="btn sm"
                               onClick={async () => {
                                 await api.subscriptionAction(it.id, "renewed");
-                                bump();
+                                bump("expiry");
                                 toast("已标记续费，扣费日顺延", "success");
                               }}
                             >
@@ -396,7 +396,7 @@ export function Expiry() {
                                 className="btn sm"
                                 onClick={async () => {
                                   await api.subscriptionAction(it.id, "resume");
-                                  bump();
+                                  bump("expiry");
                                 }}
                               >
                                 <Play size={13} /> 恢复
@@ -406,7 +406,7 @@ export function Expiry() {
                                 className="btn sm"
                                 onClick={async () => {
                                   await api.subscriptionAction(it.id, "pause");
-                                  bump();
+                                  bump("expiry");
                                 }}
                               >
                                 <Pause size={13} /> 暂停
