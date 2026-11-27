@@ -6,6 +6,8 @@ export interface ToastItem {
   id: number;
   text: string;
   type: "info" | "success" | "error";
+  /** 可选的跳转操作，例如「去配置」 */
+  action?: { label: string; onClick: () => void };
 }
 
 interface Countdown {
@@ -29,7 +31,7 @@ interface AppStore {
   refreshMeta: () => Promise<void>;
 
   toasts: ToastItem[];
-  toast: (text: string, type?: ToastItem["type"]) => void;
+  toast: (text: string, type?: ToastItem["type"], action?: ToastItem["action"]) => void;
   dismiss: (id: number) => void;
 
   dataVersion: number;
@@ -54,8 +56,23 @@ interface AppStore {
   agentSessionId: string | null;
   setAgentSessionId: (id: string | null) => void;
 
+  /** 从插件页点「使用」后，携带到助手的待选中插件 */
+  pluginSeed: {
+    nonce: number;
+    kind: "skill" | "mcp";
+    rawId: string;
+    name: string;
+  } | null;
+  openPluginInChat: (kind: "skill" | "mcp", rawId: string, name: string) => void;
+  clearPluginSeed: () => void;
+
   searchSeed: string;
   setSearchSeed: (q: string) => void;
+
+  /** 请求打开设置页的「AI 服务」抽屉 */
+  aiServiceOpenRequest: boolean;
+  openAiServiceSettings: () => void;
+  clearAiServiceOpenRequest: () => void;
 
   focusVaultId: string | null;
   setFocusVaultId: (id: string | null) => void;
@@ -111,10 +128,11 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 
   toasts: [],
-  toast: (text, type = "info") => {
+  toast: (text, type = "info", action) => {
     const id = toastSeq++;
-    set({ toasts: [...get().toasts, { id, text, type }] });
-    window.setTimeout(() => get().dismiss(id), 3200);
+    set({ toasts: [...get().toasts, { id, text, type, action }] });
+    // 带操作链接的提示多留一会儿，方便点击
+    window.setTimeout(() => get().dismiss(id), action ? 8000 : 3200);
   },
   dismiss: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
 
@@ -140,8 +158,20 @@ export const useApp = create<AppStore>((set, get) => ({
   agentSessionId: null,
   setAgentSessionId: (agentSessionId) => set({ agentSessionId }),
 
+  pluginSeed: null,
+  openPluginInChat: (kind, rawId, name) =>
+    set((s) => ({
+      pluginSeed: { nonce: (s.pluginSeed?.nonce ?? 0) + 1, kind, rawId, name },
+      view: "chat",
+    })),
+  clearPluginSeed: () => set({ pluginSeed: null }),
+
   searchSeed: "",
   setSearchSeed: (searchSeed) => set({ searchSeed }),
+
+  aiServiceOpenRequest: false,
+  openAiServiceSettings: () => set({ view: "settings", aiServiceOpenRequest: true }),
+  clearAiServiceOpenRequest: () => set({ aiServiceOpenRequest: false }),
 
   focusVaultId: null,
   setFocusVaultId: (focusVaultId) => set({ focusVaultId }),

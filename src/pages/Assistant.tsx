@@ -10,9 +10,12 @@ import {
   Mic,
   Plus,
   Send,
+  Server,
   Square,
   Trash2,
   Undo2,
+  Wand2,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../store";
@@ -35,6 +38,14 @@ import { AgentActivity, type ActivityStep } from "../components/AgentActivity";
 import { AgentApproval } from "../components/AgentApproval";
 import { Confirm } from "../components/Common";
 import { Markdown } from "../components/Markdown";
+import {
+  detectSlash,
+  enableSlashItem,
+  rankSlashItems,
+  SlashMenu,
+  useSlashItems,
+  type SlashItem,
+} from "../components/SlashMenu";
 
 const SUGGESTIONS = [
   "帮我看看今天有哪些没完成的任务",
@@ -56,6 +67,17 @@ interface Turn {
   steps: ActivityStep[];
   final?: StoredMessage;
 }
+
+/** 输入框里已选中的技能 / MCP 标签 */
+interface PickedTag {
+  id: string;
+  kind: "skill" | "mcp";
+  name: string;
+  hint: string;
+}
+
+/** 按会话记住输入框里的插件标签，切换会话或离开页面后回来仍能恢复 */
+const sessionPicks = new Map<string, PickedTag[]>();
 
 /** 一轮对话 = 用户消息 + 若干步骤（一次模型响应中的一组工具调用算一步）+ 最终回答 */
 function buildTurns(messages: StoredMessage[]): Turn[] {
@@ -116,8 +138,11 @@ function StreamingBubble() {
 export function Assistant({ embedded = false }: { embedded?: boolean }) {
   const settings = useApp((s) => s.settings);
   const toast = useApp((s) => s.toast);
+  const openAiServiceSettings = useApp((s) => s.openAiServiceSettings);
   const storedSessionId = useApp((s) => s.agentSessionId);
   const setAgentSessionId = useApp((s) => s.setAgentSessionId);
+  const pluginSeed = useApp((s) => s.pluginSeed);
+  const clearPluginSeed = useApp((s) => s.clearPluginSeed);
 
   const [sessions, setSessions] = useState<AgentSessionRow[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -125,6 +150,9 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [input, setInput] = useState("");
+  const [slash, setSlash] = useState<{ start: number; query: string } | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [picked, setPicked] = useState<PickedTag[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [approval, setApproval] = useState<{
@@ -157,10 +185,51 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
   const pinnedRef = useRef(true);
   const streamBuf = useRef("");
   const streamTimer = useRef(0);
+  /** 已处理过的插件带入任务，避免 StrictMode 或重渲染重复新建会话 */
+  const seedNonceRef = useRef(0);
+  /** 上一次消费的外部会话 id，避免本组件自己切换时被旧值拉回 */
+  const storedSessionRef = useRef<string | null>(null);
 
   const modelList = readAiModels(settings);
   const sttConfig = readSttConfig(settings);
   const current = modelList.find((m) => m.id === modelId) ?? resolveAiModel(settings).current;
+
+  // 输入框输入 / 时，列出已安装的技能与 MCP（支持模糊匹配）
+  const slashItems = useSlashItems(!!slash);
+  const slashList = useMemo(
+    () => rankSlashItems(slashItems, slash?.query ?? "", 12),
+    [slashItems, slash],
+  );
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slash?.query]);
+  useEffect(() => {
+    if (slashIndex >= slashList.length) setSlashIndex(0);
+  }, [slashList.length, slashIndex]);
+  const pickSlash = (item: SlashItem) => {
+    if (!slash) return;
+    const caret = inputRef.current?.selectionStart ?? input.length;
+    // 移除输入框里的 / 触发词，选中项以标签形式展示
+    const next = input.slice(0, slash.start) + input.slice(caret);
+    const pos = slash.start;
+    setInput(next);
+    setPicked((prev) =>
+      prev.some((p) => p.id === item.id)
+        ? prev
+        : [...prev, { id: item.id, kind: item.kind, name: item.name, hint: item.hint }],
+    );
+    setSlash(null);
+    void enableSlashItem(item).catch(() => undefined);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(pos, pos);
+    });
+  };
+  const composeText = () => {
+    if (picked.length === 0) return input;
+    const prefix = picked.map((p) => p.hint).join("");
+    return input.trim() ? `${prefix}\n${input}` : prefix;
+  };
   const chooseModel = (id: string) => {
     setModelId(id);
     try {
@@ -171,6 +240,20 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
   };
   const profileName = (settings.profile_name ?? "").trim() || "Damion";
   const activeSession = sessions.find((s) => s.id === sessionId) ?? null;
+
+  /** 切换会话：把当前标签记在当前会话下，并恢复目标会话的标签 */
+  const switchTo = (id: string | null) => {
+    if (id === sessionId) return;
+    if (sessionId) sessionPicks.set(sessionId, picked);
+    setPicked(id ? [...(sessionPicks.get(id) ?? [])] : []);
+    setSessionId(id);
+  };
+
+  // 标签变化时同步到所属会话，保证切走再切回来还在
+  useEffect(() => {
+    if (!sessionId) return;
+    sessionPicks.set(sessionId, picked);
+  }, [sessionId, picked]);
 
   useEffect(() => {
     let alive = true;
@@ -184,6 +267,7 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
             ? storedSessionId
             : list[0]?.id ?? null;
         setSessionId(preferred);
+        setPicked(preferred ? [...(sessionPicks.get(preferred) ?? [])] : []);
         if (preferred) setAgentSessionId(preferred);
       })
       .catch((e) => setError(String(e)))
@@ -301,10 +385,13 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
   }, [sessionId]);
 
   // 从桌宠气泡进入时，切到指定的会话（例如「robo」）
+  // 只在外部会话 id 真正变化时处理，避免新建会话后被旧值拉回
   useEffect(() => {
     if (!storedSessionId || loadingSessions) return;
-    if (storedSessionId === sessionId) return;
-    if (sessions.some((s) => s.id === storedSessionId)) setSessionId(storedSessionId);
+    if (storedSessionRef.current === storedSessionId) return;
+    storedSessionRef.current = storedSessionId;
+    if (!sessions.some((s) => s.id === storedSessionId)) return;
+    if (storedSessionId !== sessionId) switchTo(storedSessionId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storedSessionId, loadingSessions, sessions]);
 
@@ -331,7 +418,9 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
     try {
       const s = await agentSessionStore.create();
       skipLoadRef.current = true;
+      if (sessionId) sessionPicks.set(sessionId, picked);
       setSessions((prev) => [s, ...prev]);
+      setPicked([...(sessionPicks.get(s.id) ?? [])]);
       setSessionId(s.id);
       setMessages([]);
       return s.id;
@@ -340,6 +429,51 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
       return null;
     }
   };
+
+  // 从插件页点「使用」进入：复用最新的空对话，没有空对话才新建
+  useEffect(() => {
+    if (!pluginSeed || loadingSessions) return;
+    if (seedNonceRef.current === pluginSeed.nonce) return;
+    seedNonceRef.current = pluginSeed.nonce;
+    clearPluginSeed();
+    const { kind, rawId, name } = pluginSeed;
+    void (async () => {
+      // 以服务端的最新会话顺序为准，避免本地 message_count 过期
+      let latest: AgentSessionRow | null = null;
+      try {
+        const list = await agentSessionStore.list();
+        setSessions(list);
+        latest = list[0] ?? null;
+      } catch {
+        latest = sessions[0] ?? null;
+      }
+      let id: string | null;
+      if (latest && latest.message_count === 0) {
+        // 最新会话还没发过请求，直接复用它
+        if (sessionId !== latest.id) {
+          if (sessionId) sessionPicks.set(sessionId, picked);
+          skipLoadRef.current = true;
+          setSessionId(latest.id);
+        }
+        setMessages([]);
+        id = latest.id;
+      } else {
+        id = await newSession();
+      }
+      if (!id) return;
+      setPicked([
+        {
+          id: `${kind}:${rawId}`,
+          kind,
+          name,
+          hint: kind === "skill" ? `使用技能「${name}」：` : `使用 MCP「${name}」：`,
+        },
+      ]);
+      setInput("");
+      requestAnimationFrame(() => inputRef.current?.focus());
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pluginSeed, loadingSessions]);
 
   /** 合并流式增量，约 80ms 刷一次，避免逐字重渲染整页 */
   const flushStream = () => {
@@ -376,7 +510,10 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
     busyRef.current = true;
     if (!current || !current.key.trim()) {
       busyRef.current = false;
-      setError("尚未配置 AI 服务，请先在设置中填写模型与 API Key。");
+      toast("尚未配置对话模型，请先在 AI 服务中添加模型并填写 Key", "info", {
+        label: "去配置",
+        onClick: openAiServiceSettings,
+      });
       return;
     }
     let sid = sessionId;
@@ -393,6 +530,7 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
     resetStream();
     setError("");
     setInput("");
+    setPicked([]);
     pinnedRef.current = true;
 
     // 本轮开始前做快照，便于整轮回退（失败时不阻断对话）
@@ -494,7 +632,10 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
 
   const startVoice = async () => {
     if (!sttReady(sttConfig)) {
-      toast("请先在 AI 服务 → 语音转文字中配置接口、模型与 Key", "info");
+      toast("请先在 AI 服务 → 语音转文字中配置接口、模型与 Key", "info", {
+        label: "去配置",
+        onClick: openAiServiceSettings,
+      });
       return;
     }
     try {
@@ -647,7 +788,9 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
       const next = sessions.filter((s) => s.id !== delTarget.id);
       setSessions(next);
       if (sessionId === delTarget.id) {
-        setSessionId(next[0]?.id ?? null);
+        const fallback = next[0]?.id ?? null;
+        switchTo(fallback);
+        sessionPicks.delete(delTarget.id);
         setMessages([]);
       }
     } catch (e) {
@@ -693,7 +836,10 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
       className={`agent-session-item ${s.id === sessionId ? "on" : ""}${
         s.title === "robo" ? " robo" : ""
       }`}
-      onClick={() => !busy && setSessionId(s.id)}
+      onClick={() => {
+        if (busy || s.id === sessionId) return;
+        switchTo(s.id);
+      }}
       onDoubleClick={() => {
         setEditingId(s.id);
         setTitleDraft(s.title);
@@ -764,7 +910,10 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
               <button
                 className="icon-btn"
                 title="新建会话"
-                onClick={newSession}
+                onClick={() => {
+                  if (busy) return;
+                  void newSession();
+                }}
                 disabled={busy}
               >
                 <Plus size={14} />
@@ -886,20 +1035,81 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
             )}
 
             <div className="agent-composer">
-              <textarea
+              {slash && (
+                <SlashMenu
+                  items={slashList}
+                  index={slashIndex}
+                  emptyHint="没有匹配的技能或 MCP，请先在插件页安装"
+                  onHover={setSlashIndex}
+                  onPick={pickSlash}
+                />
+              )}
+              <div className="composer-input">
+                {picked.map((p) => (
+                  <span key={p.id} className={`composer-tag ${p.kind}`}>
+                    {p.kind === "skill" ? <Wand2 size={12} /> : <Server size={12} />}
+                    <span className="composer-tag-name">{p.name}</span>
+                    <button
+                      type="button"
+                      title="移除"
+                      onClick={() => setPicked((prev) => prev.filter((x) => x.id !== p.id))}
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                ))}
+                <textarea
                 ref={inputRef}
                 rows={1}
-                placeholder="让助手做点什么，Enter 发送，Shift+Enter 换行"
+                placeholder="让助手做点什么，输入 / 选择技能或 MCP，Enter 发送，Shift+Enter 换行"
                 value={input}
-                onChange={(e) => setInput(e.target.value)}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setInput(value);
+                  const caret = e.target.selectionStart ?? value.length;
+                  setSlash(detectSlash(value, caret));
+                }}
+                onClick={(e) => {
+                  const el = e.currentTarget;
+                  setSlash(detectSlash(el.value, el.selectionStart ?? el.value.length));
+                }}
+                onBlur={() => setSlash(null)}
                 onKeyDown={(e) => {
+                  if (slash && slashList.length > 0) {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setSlashIndex((i) => (i + 1) % slashList.length);
+                      return;
+                    }
+                    if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setSlashIndex((i) => (i - 1 + slashList.length) % slashList.length);
+                      return;
+                    }
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      pickSlash(slashList[slashIndex]);
+                      return;
+                    }
+                    if (e.key === "Tab") {
+                      e.preventDefault();
+                      pickSlash(slashList[slashIndex]);
+                      return;
+                    }
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setSlash(null);
+                      return;
+                    }
+                  }
                   if (sessionRunning) return;
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
-                    send(input);
+                    send(composeText());
                   }
                 }}
               />
+              </div>
               <div className="agent-composer-bar">
                 <button
                   className={`icon-btn mic-btn ${voice}`}
@@ -963,8 +1173,8 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
                 ) : (
                   <button
                     className="chat-send"
-                    onClick={() => send(input)}
-                    disabled={!input.trim()}
+                    onClick={() => send(composeText())}
+                    disabled={!input.trim() && picked.length === 0}
                   >
                     <Send size={15} />
                   </button>

@@ -94,6 +94,16 @@ export function SettingsPage() {
   const [overwriteText, setOverwriteText] = useState("");
   const [importing, setImporting] = useState(false);
 
+  const aiServiceOpenRequest = useApp((s) => s.aiServiceOpenRequest);
+  const clearAiServiceOpenRequest = useApp((s) => s.clearAiServiceOpenRequest);
+
+  // 从助手提示「去配置」跳转过来时，直接打开 AI 服务抽屉
+  useEffect(() => {
+    if (!aiServiceOpenRequest) return;
+    setAiOpen(true);
+    clearAiServiceOpenRequest();
+  }, [aiServiceOpenRequest, clearAiServiceOpenRequest]);
+
   const get = (key: string, fallback = "") => settings[key] ?? fallback;
 
   const displayName = (settings.profile_name ?? "").trim() || "Damion";

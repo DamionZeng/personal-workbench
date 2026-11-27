@@ -997,6 +997,12 @@ input[type="password"]::-ms-clear {
 .toast:hover { opacity: .92; }
 .toast .toast-ico { display: grid; place-items: center; flex: 0 0 auto; color: var(--accent); }
 .toast .toast-text { flex: 1; min-width: 0; }
+.toast .toast-action {
+  flex: 0 0 auto; border: none; background: none; padding: 2px 1px;
+  color: var(--accent); font: inherit; font-size: 12px; font-weight: 650;
+  cursor: pointer; white-space: nowrap;
+}
+.toast .toast-action:hover { text-decoration: underline; }
 .toast.success { border-left-color: var(--ok); }
 .toast.success .toast-ico { color: var(--ok); }
 .toast.error { border-left-color: var(--danger); }
@@ -1315,16 +1321,66 @@ input[type="password"]::-ms-clear {
 .chat-send.stop { background: var(--danger); }
 
 .agent-composer {
+  position: relative;
   display: flex; flex-direction: column; gap: 2px;
   padding: 8px 9px 7px; border-radius: 16px;
   border: 1px solid var(--line); background: rgba(255, 255, 255, 0.72);
 }
 .agent-composer textarea {
-  width: 100%; max-height: 140px; resize: none; border: none; outline: none;
+  flex: 1 1 160px; min-width: 120px; max-height: 140px; resize: none; border: none; outline: none;
   background: transparent; color: var(--ink); font: inherit; font-size: 13px;
   line-height: 1.6; padding: 5px 4px;
 }
 .agent-composer-bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 30px; }
+
+.slash-menu {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 8px);
+  z-index: 60; max-height: 320px; overflow-y: auto;
+  padding: 5px; border-radius: 12px;
+  background: var(--modal-bg); border: 1px solid var(--line);
+  box-shadow: 0 18px 44px rgba(30, 45, 80, 0.2);
+  animation: slash-pop 0.12s ease;
+}
+@keyframes slash-pop {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.slash-menu-group { padding: 5px 9px 4px; font-size: 10.5px; color: var(--ink-3); }
+.slash-empty { padding: 9px 10px; font-size: 11.5px; color: var(--ink-3); }
+.slash-item {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; padding: 7px 9px; border: none; border-radius: 8px;
+  background: none; color: var(--ink); font: inherit; font-size: 12.5px;
+  text-align: left; cursor: pointer;
+}
+.slash-item svg { flex: none; color: var(--ink-3); }
+.slash-item.active { background: var(--accent-soft); }
+.slash-item.active, .slash-item.active svg { color: var(--accent); }
+.slash-item .slash-name { font-weight: 600; white-space: nowrap; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+.slash-item .slash-desc { flex: 1; min-width: 0; color: var(--ink-3); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slash-item .slash-tag { flex: none; font-size: 10px; color: var(--ink-3); }
+.slash-item.skill svg { color: #7c5cff; }
+.slash-item.mcp svg { color: #2f9e8f; }
+.slash-item.off .slash-name { color: var(--ink-3); }
+.slash-menu.compact { max-height: 128px; padding: 4px; }
+.composer-input { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 5px; padding: 1px 0; }
+.composer-input textarea { flex: 1 1 160px; min-width: 120px; }
+.composer-tag {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
+  max-width: 100%; margin-top: 4px; padding: 3px 5px 3px 8px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 600; line-height: 1.4;
+}
+.composer-tag.skill { color: #6a4bff; background: rgba(124, 92, 255, 0.12); }
+.composer-tag.mcp { color: #1f8f80; background: rgba(47, 158, 143, 0.13); }
+.composer-tag-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.composer-tag button {
+  display: grid; place-items: center; padding: 0; border: none;
+  background: none; color: inherit; opacity: 0.6; cursor: pointer;
+}
+.composer-tag button:hover { opacity: 1; }
+.slash-menu.compact .slash-item { padding: 6px 7px; font-size: 11.5px; gap: 6px; }
+.slash-menu.compact .slash-name { max-width: none; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+[data-theme="dark"] .slash-menu { background: rgba(38, 44, 68, 0.98); }
 .mic-btn {
   width: 28px; height: 28px; border-radius: 9px; color: var(--ink-3);
   display: grid; place-items: center; border: none; background: none; cursor: pointer;
@@ -1526,7 +1582,7 @@ html.pet-window #root { background: transparent; }
   border-bottom: 1px solid rgba(255, 255, 255, 0.92); border-radius: 0 0 3px 0;
 }
 .pet-bubble-head {
-  display: flex; align-items: center; gap: 6px;
+  display: flex; align-items: center; gap: 6px; padding-right: 24px;
   font-size: 11.5px; font-weight: 700; color: var(--accent);
 }
 .pet-bubble-dot {
@@ -1542,12 +1598,14 @@ html.pet-window #root { background: transparent; }
 .pet-bubble.error .pet-bubble-head { color: var(--danger); }
 .pet-bubble.error .pet-bubble-dot { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
 .pet-bubble-close {
-  position: absolute; right: 6px; top: 6px;
-  width: 22px; height: 22px; border-radius: 7px;
-  border: none; background: none; color: var(--ink-3);
+  position: absolute; right: 7px; top: 7px;
+  width: 22px; height: 22px; border-radius: 8px;
+  border: none; background: rgba(22, 32, 60, 0.07); color: var(--ink-2);
   display: grid; place-items: center; cursor: pointer;
+  transition: background-color .15s ease, color .15s ease;
 }
 .pet-bubble-close:hover { background: var(--danger-soft); color: var(--danger); }
+[data-theme="dark"] .pet-bubble-close { background: rgba(255, 255, 255, 0.1); }
 
 .pet-compose {
   position: absolute; right: 10px; bottom: 132px;
@@ -1569,6 +1627,13 @@ html.pet-window #root { background: transparent; }
   border: none; outline: none; background: transparent;
   font: inherit; font-size: 13px; color: var(--ink);
   padding: 7px 0;
+}
+/* 桌宠里的斜杠菜单：显示在输入框下方，只保留图标与名称 */
+.pet-compose > .slash-menu {
+  top: calc(100% + 6px); bottom: auto; right: 0; left: 0;
+  width: 100%; max-height: 118px;
+  background: rgba(252, 253, 255, 0.98);
+  border-color: rgba(255, 255, 255, 0.92);
 }
 .pet-compose input::placeholder { color: var(--ink-3); }
 .pet-compose-mic {

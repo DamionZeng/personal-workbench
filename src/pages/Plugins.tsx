@@ -218,6 +218,7 @@ export function Plugins() {
   const toast = useApp((s) => s.toast);
   const settings = useApp((s) => s.settings);
   const updateSetting = useApp((s) => s.updateSetting);
+  const openPluginInChat = useApp((s) => s.openPluginInChat);
 
   const [tab, setTab] = useState<Tab>("skills");
   const [pane, setPane] = useState<Pane>("installed");
@@ -264,6 +265,7 @@ export function Plugins() {
     loading: boolean;
     error: string;
     installed?: boolean;
+    installedId?: string;
   } | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -442,6 +444,51 @@ export function Plugins() {
     return translated[key] || String(item?.description ?? "");
   };
 
+  /** 市场条目对应的已安装技能 */
+  const installedSkillFor = (item: any): SkillRow | null => {
+    const marketId = String(item?.marketId ?? "").trim();
+    const slug = String(item?.slug ?? "").trim();
+    const sourceUrl = String(item?.sourceUrl ?? "").trim();
+    return (
+      skills.find(
+        (s) =>
+          (marketId && s.market_id === marketId) ||
+          (slug && s.slug === slug) ||
+          (sourceUrl && s.source_url === sourceUrl),
+      ) ?? null
+    );
+  };
+
+  /** 市场条目对应的已安装 MCP（按名称匹配） */
+  const installedMcpFor = (item: any): McpServerRow | null => {
+    const names = [item?.title, item?.name]
+      .map((x) => String(x ?? "").trim().toLowerCase())
+      .filter(Boolean);
+    if (names.length === 0) return null;
+    return servers.find((s) => names.includes(s.name.trim().toLowerCase())) ?? null;
+  };
+
+  /** 点「使用」：未启用则先启用，然后跳到助手新对话并预选该插件 */
+  const usePluginNow = async (
+    kind: "skill" | "mcp",
+    rawId: string,
+    name: string,
+    enabled: boolean,
+  ) => {
+    try {
+      if (!enabled) {
+        if (kind === "skill") await api.skillSetEnabled(rawId, true);
+        else await api.mcpSetEnabled(rawId, true);
+        invalidateExtensions();
+        refreshAll().catch(() => undefined);
+      }
+      if (kind === "mcp") api.mcpConnect(rawId).catch(() => undefined);
+      openPluginInChat(kind, rawId, name);
+    } catch (e) {
+      toast(`启用失败：${msg(e)}`, "error");
+    }
+  };
+
   useEffect(() => {
     if (pane !== "market") return;
     if (tab === "mcp" && !mcpSearched && !mcpLoading) searchMcp("");
@@ -544,6 +591,7 @@ export function Plugins() {
       loading: true,
       error: "",
       installed: true,
+      installedId: s.id,
     });
     try {
       const detail: any = await api.skillGet(s.id, false);
@@ -786,6 +834,13 @@ export function Plugins() {
     return out.length ? out.join(" / ") : "未知";
   };
 
+  const mcpViewInstalled = mcpView ? installedMcpFor(mcpView) : null;
+  const skillViewInstalled = skillView
+    ? skillView.installedId
+      ? skills.find((s) => s.id === skillView.installedId) ?? null
+      : installedSkillFor(skillView.item)
+    : null;
+
   const renderSkillsInstalled = () => {
     if (skills.length === 0) {
       return (
@@ -835,6 +890,12 @@ export function Plugins() {
               <span>{s.slug}</span>
             </div>
             <div className="plugin-actions" onClick={(e) => e.stopPropagation()}>
+              <button
+                className="btn sm primary"
+                onClick={() => usePluginNow("skill", s.id, s.name, s.enabled === 1)}
+              >
+                使用
+              </button>
               <button className="btn sm danger" onClick={() => setDelSkill(s)}>
                 <Trash2 size={12} />
                 删除
@@ -901,6 +962,12 @@ export function Plugins() {
             </div>
             {s.error && <div className="plugin-error">{s.error}</div>}
             <div className="plugin-actions" onClick={(e) => e.stopPropagation()}>
+              <button
+                className="btn sm primary"
+                onClick={() => usePluginNow("mcp", s.id, s.name, s.enabled === 1)}
+              >
+                使用
+              </button>
               {s.status === "ready" ? (
                 <button className="btn sm" onClick={() => disconnectServer(s)}>
                   断开
@@ -980,6 +1047,7 @@ export function Plugins() {
           const key = mcpCardKey(item) || String(i);
           const desc = mcpDescription(item);
           const needT = Boolean(desc) && !hasChinese(desc);
+          const installedRow = installedMcpFor(item);
           return (
             <div
               className="plugin-card card"
@@ -1015,15 +1083,32 @@ export function Plugins() {
               </div>
               <div className="plugin-desc">{desc || "（无描述）"}</div>
               <div className="plugin-actions">
-                <button
-                  className="btn sm primary"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    addMcpFromMarket(item);
-                  }}
-                >
-                  添加
-                </button>
+                {installedRow ? (
+                  <button
+                    className="btn sm primary"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      usePluginNow(
+                        "mcp",
+                        installedRow.id,
+                        installedRow.name,
+                        installedRow.enabled === 1,
+                      );
+                    }}
+                  >
+                    使用
+                  </button>
+                ) : (
+                  <button
+                    className="btn sm primary"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      addMcpFromMarket(item);
+                    }}
+                  >
+                    添加
+                  </button>
+                )}
                 {needT && (
                   <button
                     className="btn sm ghost"
@@ -1118,6 +1203,7 @@ export function Plugins() {
           const installingKey = String(item?.slug ?? item?.id ?? "");
           const desc = skillDescription(item);
           const needT = Boolean(desc) && !hasChinese(desc);
+          const installedRow = installedSkillFor(item);
           return (
             <div
               className="plugin-card card"
@@ -1154,16 +1240,33 @@ export function Plugins() {
               </div>
               <div className="plugin-desc">{desc || "（无描述）"}</div>
               <div className="plugin-actions">
-                <button
-                  className="btn sm primary"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    installSkill(item);
-                  }}
-                  disabled={installing === installingKey}
-                >
-                  {installing === installingKey ? "安装中…" : "安装"}
-                </button>
+                {installedRow ? (
+                  <button
+                    className="btn sm primary"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      usePluginNow(
+                        "skill",
+                        installedRow.id,
+                        installedRow.name,
+                        installedRow.enabled === 1,
+                      );
+                    }}
+                  >
+                    使用
+                  </button>
+                ) : (
+                  <button
+                    className="btn sm primary"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      installSkill(item);
+                    }}
+                    disabled={installing === installingKey}
+                  >
+                    {installing === installingKey ? "安装中…" : "安装"}
+                  </button>
+                )}
                 {needT && (
                   <button
                     className="btn sm ghost"
@@ -1414,16 +1517,29 @@ export function Plugins() {
                   打开来源
                 </button>
               )}
-              <button
-                className="btn primary"
-                onClick={() => {
-                  const item = mcpView;
-                  setMcpView(null);
-                  addMcpFromMarket(item);
-                }}
-              >
-                添加
-              </button>
+              {mcpViewInstalled ? (
+                <button
+                  className="btn primary"
+                  onClick={() => {
+                    const row = mcpViewInstalled;
+                    setMcpView(null);
+                    usePluginNow("mcp", row.id, row.name, row.enabled === 1);
+                  }}
+                >
+                  使用
+                </button>
+              ) : (
+                <button
+                  className="btn primary"
+                  onClick={() => {
+                    const item = mcpView;
+                    setMcpView(null);
+                    addMcpFromMarket(item);
+                  }}
+                >
+                  添加
+                </button>
+              )}
             </>
           }
         >
@@ -1538,17 +1654,30 @@ export function Plugins() {
                   打开来源
                 </button>
               )}
-              {!skillView.installed && (
+              {skillViewInstalled ? (
                 <button
                   className="btn primary"
                   onClick={() => {
-                    const item = skillView.item;
+                    const row = skillViewInstalled;
                     setSkillView(null);
-                    installSkill(item);
+                    usePluginNow("skill", row.id, row.name, row.enabled === 1);
                   }}
                 >
-                  安装
+                  使用
                 </button>
+              ) : (
+                !skillView.installed && (
+                  <button
+                    className="btn primary"
+                    onClick={() => {
+                      const item = skillView.item;
+                      setSkillView(null);
+                      installSkill(item);
+                    }}
+                  >
+                    安装
+                  </button>
+                )
               )}
             </>
           }

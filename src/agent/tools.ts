@@ -1,5 +1,9 @@
 import { api } from "../api";
+import { useApp } from "../store";
 import type { ToolSpec } from "./types";
+
+/** 写操作后通知页面刷新 */
+const bump = () => useApp.getState().bump();
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
   type: "object",
@@ -58,11 +62,23 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: "search_workspace",
-    description: "全局搜索任务、备忘、表格、文件、保险库标题、到期项与标签。",
+    description: "全局搜索任务、备忘、表格、文件、到期项、剪贴板与标签（不包含保险库内容）。",
     parameters: obj({ query: { type: "string", description: "搜索关键词" } }, ["query"]),
     risk: "safe",
     summarize: (a) => `搜索「${str(a.query)}」`,
-    run: async (a) => api.search(str(a.query)),
+    run: async (a) => {
+      const res = await api.search(str(a.query));
+      // 保险库数据不在授权范围内，直接剔除
+      return {
+        tasks: res.tasks,
+        notes: res.notes,
+        expiry: res.expiry,
+        clipboard: res.clipboard,
+        tags: res.tags,
+        sheets: res.sheets,
+        files: res.files,
+      };
+    },
   },
   {
     name: "list_tasks",
@@ -165,6 +181,18 @@ export const TOOLS: ToolSpec[] = [
     run: async (a) => api.taskDelete(str(a.id)),
   },
   {
+    name: "restore_task",
+    description: "把回收站里的任务恢复。",
+    parameters: obj({ id: { type: "string" } }, ["id"]),
+    risk: "write",
+    summarize: (a) => `恢复任务 ${str(a.id)}`,
+    run: async (a) => {
+      const res = await api.taskRestore(str(a.id));
+      bump();
+      return res;
+    },
+  },
+  {
     name: "list_notes",
     description: "查询备忘列表，可按关键词或视图（all / pinned / trash）过滤。",
     parameters: obj({
@@ -227,6 +255,30 @@ export const TOOLS: ToolSpec[] = [
     risk: "dangerous",
     summarize: (a) => `删除备忘 ${str(a.id)}`,
     run: async (a) => api.noteDelete(str(a.id)),
+  },
+  {
+    name: "pin_note",
+    description: "置顶或取消置顶一条备忘。",
+    parameters: obj({ id: { type: "string" }, pinned: { type: "boolean" } }, ["id", "pinned"]),
+    risk: "write",
+    summarize: (a) => `${a.pinned ? "置顶" : "取消置顶"}备忘 ${str(a.id)}`,
+    run: async (a) => {
+      const res = await api.notePin(str(a.id), Boolean(a.pinned));
+      bump();
+      return res;
+    },
+  },
+  {
+    name: "restore_note",
+    description: "把回收站里的备忘恢复到正常列表。",
+    parameters: obj({ id: { type: "string" } }, ["id"]),
+    risk: "write",
+    summarize: (a) => `恢复备忘 ${str(a.id)}`,
+    run: async (a) => {
+      const res = await api.noteRestore(str(a.id));
+      bump();
+      return res;
+    },
   },
   {
     name: "list_sheets",
@@ -309,6 +361,73 @@ export const TOOLS: ToolSpec[] = [
     },
   },
   {
+    name: "update_sheet",
+    description: "修改表格标题或标签；只传要改的字段。",
+    parameters: obj({
+      id: { type: "string" },
+      title: { type: "string" },
+      tags: { type: "array", items: { type: "string" } },
+    }, ["id"]),
+    risk: "write",
+    summarize: (a) => `修改表格 ${str(a.id)}`,
+    run: async (a) => {
+      const payload: Record<string, unknown> = {};
+      if ("title" in a) payload.title = str(a.title);
+      if ("tags" in a) payload.tags = strList(a.tags);
+      const res = await api.sheetUpdate(str(a.id), payload);
+      bump();
+      return res;
+    },
+  },
+  {
+    name: "update_sheet_row",
+    description: "修改表格某一行的单元格。cells 是对象，键可用列名或列 key，只传要改的列。",
+    parameters: obj({
+      row_id: { type: "string" },
+      cells: { type: "object", additionalProperties: { type: "string" } },
+    }, ["row_id", "cells"]),
+    risk: "write",
+    summarize: (a) => `修改表格行 ${str(a.row_id)}`,
+    run: async (a) => {
+      const cells = (a.cells && typeof a.cells === "object" ? a.cells : {}) as Record<string, string>;
+      const res = await api.sheetRowUpdate(str(a.row_id), cells);
+      bump();
+      return res;
+    },
+  },
+  {
+    name: "delete_sheet_row",
+    description: "删除表格中的一行。",
+    parameters: obj({ row_id: { type: "string" } }, ["row_id"]),
+    risk: "dangerous",
+    summarize: (a) => `删除表格行 ${str(a.row_id)}`,
+    run: async (a) => {
+      const res = await api.sheetRowDelete(str(a.row_id));
+      bump();
+      return res;
+    },
+  },
+  {
+    name: "delete_sheet",
+    description: "删除整个表格（可在资源页回收站恢复）。",
+    parameters: obj({ id: { type: "string" } }, ["id"]),
+    risk: "dangerous",
+    summarize: (a) => `删除表格 ${str(a.id)}`,
+    run: async (a) => {
+      const res = await api.sheetDelete(str(a.id));
+      bump();
+      return res;
+    },
+  },
+  {
+    name: "search_sheets",
+    description: "在表格内容中搜索，返回匹配的表格与命中单元格。",
+    parameters: obj({ query: { type: "string" } }, ["query"]),
+    risk: "safe",
+    summarize: (a) => `搜索表格「${str(a.query)}」`,
+    run: async (a) => api.sheetSearch(str(a.query)),
+  },
+  {
     name: "list_files",
     description: "列出文件索引（名称、路径、扩展名、是否存在、备注）。",
     parameters: obj({ q: { type: "string" } }),
@@ -384,6 +503,27 @@ export const TOOLS: ToolSpec[] = [
     run: async (a) => api.fileDelete(str(a.id)),
   },
   {
+    name: "update_file",
+    description: "修改文件索引的名称、备注或标签；只传要改的字段。",
+    parameters: obj({
+      id: { type: "string" },
+      name: { type: "string" },
+      notes: { type: "string" },
+      tags: { type: "array", items: { type: "string" } },
+    }, ["id"]),
+    risk: "write",
+    summarize: (a) => `修改文件索引 ${str(a.id)}`,
+    run: async (a) => {
+      const payload: Record<string, unknown> = {};
+      if ("name" in a) payload.name = str(a.name);
+      if ("notes" in a) payload.notes = str(a.notes);
+      if ("tags" in a) payload.tags = strList(a.tags);
+      const res = await api.fileUpdate(str(a.id), payload);
+      bump();
+      return res;
+    },
+  },
+  {
     name: "list_processes",
     description: "列出当前有窗口的进程（进程名、PID、窗口标题），用于定位要操作的应用。",
     parameters: obj({}),
@@ -425,6 +565,349 @@ export const TOOLS: ToolSpec[] = [
     risk: "dangerous",
     summarize: (a) => `执行命令：${str(a.command).slice(0, 60)}`,
     run: async (a) => api.computerRunShell(str(a.command), str(a.cwd) || undefined),
+  },
+  // ---------- 提醒 ----------
+  {
+    name: "list_reminders",
+    description: "列出已到期的提醒（任务、到期项），可按未读过滤；保险库提醒不会返回。",
+    parameters: obj({
+      unread: { type: "boolean", description: "只看未读提醒" },
+      kind: { type: "string", enum: ["task", "expiry", "all"] },
+    }),
+    risk: "safe",
+    summarize: (a) => `查看提醒${a.unread ? "（未读）" : ""}`,
+    run: async (a) => {
+      const list = await api.reminders({
+        unread_only: a.unread === true,
+        kind: str(a.kind, "all"),
+      });
+      return (list ?? [])
+        .filter((r) => r.record_type !== "vault")
+        .slice(0, 100)
+        .map((r) => ({
+          id: r.id,
+          record_type: r.record_type,
+          record_id: r.record_id,
+          title: r.title,
+          due_at: r.due_at,
+          read: r.read,
+        }));
+    },
+  },
+  {
+    name: "mark_reminder_read",
+    description: "把一条提醒标记为已读。",
+    parameters: obj({ id: { type: "string" } }, ["id"]),
+    risk: "write",
+    summarize: (a) => `标记提醒已读 ${str(a.id)}`,
+    run: async (a) => {
+      const res = await api.reminderRead(str(a.id));
+      bump();
+      return res;
+    },
+  },
+  {
+    name: "mark_all_reminders_read",
+    description: "把所有提醒标记为已读。",
+    parameters: obj({}),
+    risk: "write",
+    summarize: () => "全部提醒标记已读",
+    run: async () => {
+      const res = await api.reminderReadAll();
+      bump();
+      return res;
+    },
+  },
+  {
+    name: "delete_reminder",
+    description: "删除一条提醒（不可恢复）。",
+    parameters: obj({ id: { type: "string" } }, ["id"]),
+    risk: "dangerous",
+    summarize: (a) => `删除提醒 ${str(a.id)}`,
+    run: async (a) => {
+      const res = await api.reminderDelete(str(a.id));
+      bump();
+      return res;
+    },
+  },
+
+  // ---------- 剪贴板 ----------
+  {
+    name: "list_clipboard",
+    description: "查看剪贴板历史（最多 100 条），可按关键词过滤。",
+    parameters: obj({ q: { type: "string" } }),
+    risk: "safe",
+    summarize: (a) => `查看剪贴板${a.q ? `「${str(a.q)}」` : ""}`,
+    run: async (a) => {
+      const list = await api.clipboardList(str(a.q) || undefined);
+      return list.slice(0, 100);
+    },
+  },
+  {
+    name: "pin_clipboard",
+    description: "置顶或取消置顶一条剪贴板记录。",
+    parameters: obj({ id: { type: "string" }, pinned: { type: "boolean" } }, ["id", "pinned"]),
+    risk: "write",
+    summarize: (a) => `${a.pinned ? "置顶" : "取消置顶"}剪贴板记录`,
+    run: async (a) => {
+      const res = await api.clipboardPin(str(a.id), Boolean(a.pinned));
+      bump();
+      return res;
+    },
+  },
+  {
+    name: "copy_clipboard",
+    description: "把一条剪贴板历史记录重新复制到系统剪贴板。",
+    parameters: obj({ id: { type: "string" } }, ["id"]),
+    risk: "write",
+    summarize: () => "复制剪贴板记录",
+    run: async (a) => api.clipboardCopy(str(a.id)),
+  },
+  {
+    name: "delete_clipboard",
+    description: "删除一条剪贴板记录。",
+    parameters: obj({ id: { type: "string" } }, ["id"]),
+    risk: "dangerous",
+    summarize: () => "删除剪贴板记录",
+    run: async (a) => {
+      const res = await api.clipboardDelete(str(a.id));
+      bump();
+      return res;
+    },
+  },
+  {
+    name: "clear_clipboard",
+    description: "清空全部剪贴板历史（含置顶项，不可恢复）。",
+    parameters: obj({}),
+    risk: "dangerous",
+    summarize: () => "清空剪贴板历史",
+    run: async () => {
+      const res = await api.clipboardClear();
+      bump();
+      return res;
+    },
+  },
+
+  // ---------- 到期事项（不含保险库订阅） ----------
+  {
+    name: "list_expiry",
+    description: "列出到期事项（不含保险库订阅），含剩余天数与分组。",
+    parameters: obj({}),
+    risk: "safe",
+    summarize: () => "查看到期事项",
+    run: async () => {
+      const payload = await api.expiryList();
+      return payload.open.map((x) => ({
+        id: x.id,
+        title: x.title,
+        date: x.date,
+        category: x.category,
+        notes: x.notes,
+        days: x.days,
+        group: x.group,
+        archived: x.archived,
+        tags: x.tags,
+      }));
+    },
+  },
+  {
+    name: "create_expiry",
+    description: "新建到期事项。date 用 YYYY-MM-DD，category 如 证件 / 订阅 / 其他。",
+    parameters: obj(
+      {
+        title: { type: "string" },
+        date: { type: "string" },
+        category: { type: "string" },
+        notes: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+      },
+      ["title", "date"],
+    ),
+    risk: "write",
+    summarize: (a) => `新建到期事项「${str(a.title)}」`,
+    run: async (a) => {
+      const res = await api.expiryCreate({
+        title: str(a.title),
+        date: str(a.date),
+        category: str(a.category, "其他"),
+        notes: str(a.notes),
+        tags: strList(a.tags),
+      });
+      bump();
+      return res;
+    },
+  },
+  {
+    name: "update_expiry",
+    description: "修改到期事项；只传要改的字段（title / date / category / notes / tags）。",
+    parameters: obj({
+      id: { type: "string" },
+      title: { type: "string" },
+      date: { type: "string" },
+      category: { type: "string" },
+      notes: { type: "string" },
+      tags: { type: "array", items: { type: "string" } },
+    }, ["id"]),
+    risk: "write",
+    summarize: (a) => `修改到期事项 ${str(a.id)}`,
+    run: async (a) => {
+      const payload = await api.expiryList();
+      const cur = payload.open.find((x) => x.id === str(a.id));
+      if (!cur) throw new Error("未找到该到期事项（保险库内容不可修改）");
+      const res = await api.expiryUpdate(str(a.id), {
+        title: str(pick(a, "title", cur.title)),
+        date: str(pick(a, "date", cur.date)),
+        category: str(pick(a, "category", cur.category)),
+        notes: str(pick(a, "notes", cur.notes)),
+        tags: "tags" in a ? strList(a.tags) : cur.tags,
+      });
+      bump();
+      return res;
+    },
+  },
+  {
+    name: "delete_expiry",
+    description: "删除到期事项（可在回收站恢复）。",
+    parameters: obj({ id: { type: "string" } }, ["id"]),
+    risk: "dangerous",
+    summarize: (a) => `删除到期事项 ${str(a.id)}`,
+    run: async (a) => {
+      const payload = await api.expiryList();
+      if (!payload.open.some((x) => x.id === str(a.id))) {
+        throw new Error("未找到该到期事项（保险库内容不可删除）");
+      }
+      const res = await api.expiryDelete(str(a.id));
+      bump();
+      return res;
+    },
+  },
+
+  // ---------- 清单与标签 ----------
+  {
+    name: "list_task_lists",
+    description: "列出任务清单及各自的任务数。",
+    parameters: obj({}),
+    risk: "safe",
+    summarize: () => "列出任务清单",
+    run: async () => api.lists(),
+  },
+  {
+    name: "create_task_list",
+    description: "新建任务清单。",
+    parameters: obj({ name: { type: "string" } }, ["name"]),
+    risk: "write",
+    summarize: (a) => `新建清单「${str(a.name)}」`,
+    run: async (a) => {
+      const res = await api.listCreate(str(a.name));
+      await useApp.getState().refreshMeta();
+      return res;
+    },
+  },
+  {
+    name: "rename_task_list",
+    description: "重命名任务清单。",
+    parameters: obj({ id: { type: "string" }, name: { type: "string" } }, ["id", "name"]),
+    risk: "write",
+    summarize: (a) => `重命名清单「${str(a.name)}」`,
+    run: async (a) => {
+      const res = await api.listRename(str(a.id), str(a.name));
+      await useApp.getState().refreshMeta();
+      return res;
+    },
+  },
+  {
+    name: "delete_task_list",
+    description: "删除任务清单；清单里的任务会保留并移出清单。",
+    parameters: obj({ id: { type: "string" } }, ["id"]),
+    risk: "dangerous",
+    summarize: (a) => `删除清单 ${str(a.id)}`,
+    run: async (a) => {
+      const res = await api.listDelete(str(a.id));
+      await useApp.getState().refreshMeta();
+      bump();
+      return res;
+    },
+  },
+  {
+    name: "list_tags",
+    description: "列出所有标签及使用次数。",
+    parameters: obj({}),
+    risk: "safe",
+    summarize: () => "列出标签",
+    run: async () => api.tags(),
+  },
+  {
+    name: "rename_tag",
+    description: "重命名标签。",
+    parameters: obj({ id: { type: "string" }, name: { type: "string" } }, ["id", "name"]),
+    risk: "write",
+    summarize: (a) => `重命名标签「${str(a.name)}」`,
+    run: async (a) => {
+      const res = await api.tagRename(str(a.id), str(a.name));
+      await useApp.getState().refreshMeta();
+      return res;
+    },
+  },
+  {
+    name: "set_tag_color",
+    description: "设置标签颜色（整数色号，0-7 之间）。",
+    parameters: obj({ id: { type: "string" }, color: { type: "number" } }, ["id", "color"]),
+    risk: "write",
+    summarize: (a) => `设置标签颜色 ${num(a.color)}`,
+    run: async (a) => {
+      const res = await api.tagColor(str(a.id), num(a.color));
+      await useApp.getState().refreshMeta();
+      return res;
+    },
+  },
+  {
+    name: "delete_tag",
+    description: "删除标签（相关记录上的该标签会一并移除）。",
+    parameters: obj({ id: { type: "string" } }, ["id"]),
+    risk: "dangerous",
+    summarize: (a) => `删除标签 ${str(a.id)}`,
+    run: async (a) => {
+      const res = await api.tagDelete(str(a.id));
+      await useApp.getState().refreshMeta();
+      bump();
+      return res;
+    },
+  },
+
+  // ---------- 个人资料 ----------
+  {
+    name: "get_profile",
+    description: "读取用户个人资料（称呼、头衔、邮箱）。",
+    parameters: obj({}),
+    risk: "safe",
+    summarize: () => "读取个人资料",
+    run: async () => {
+      const { settings } = await api.settings();
+      return {
+        name: settings.profile_name ?? "",
+        title: settings.profile_title ?? "",
+        email: settings.profile_email ?? "",
+      };
+    },
+  },
+  {
+    name: "update_profile",
+    description: "修改用户个人资料：称呼 / 头衔 / 邮箱；只传要改的字段。",
+    parameters: obj({
+      name: { type: "string" },
+      title: { type: "string" },
+      email: { type: "string" },
+    }),
+    risk: "write",
+    summarize: (a) =>
+      `修改个人资料${a.name ? `（称呼：${str(a.name)}）` : ""}`,
+    run: async (a) => {
+      const update = useApp.getState().updateSetting;
+      if ("name" in a) await update("profile_name", str(a.name).trim());
+      if ("title" in a) await update("profile_title", str(a.title).trim());
+      if ("email" in a) await update("profile_email", str(a.email).trim());
+      return { ok: true };
+    },
   },
 ];
 

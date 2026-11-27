@@ -159,6 +159,18 @@ export function Toasts() {
         <div key={t.id} className={`toast ${t.type}`} onClick={() => dismiss(t.id)}>
           <span className="toast-ico">{(icons as any)[t.type] ?? icons.info}</span>
           <span className="toast-text">{t.text}</span>
+          {t.action && (
+            <button
+              className="toast-action"
+              onClick={(e) => {
+                e.stopPropagation();
+                dismiss(t.id);
+                t.action!.onClick();
+              }}
+            >
+              {t.action.label}
+            </button>
+          )}
         </div>
       ))}
     </div>

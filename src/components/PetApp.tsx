@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import {
   currentMonitor,
@@ -16,6 +16,14 @@ import { buildSystemPrompt } from "../agent/prompt";
 import { loadAgentExtensions } from "../agent/extensions";
 import { runAgent } from "../agent/runtime";
 import { agentSessionStore } from "../agent/session";
+import {
+  detectSlash,
+  enableSlashItem,
+  rankSlashItems,
+  SlashMenu,
+  useSlashItems,
+  type SlashItem,
+} from "./SlashMenu";
 import { parseCapture } from "../utils";
 
 /** 桌宠里的所有对话都归入同一个会话 */
@@ -93,6 +101,8 @@ export function PetApp() {
   const [hover, setHover] = useState(false);
   const [compose, setCompose] = useState(false);
   const [text, setText] = useState("");
+  const [slash, setSlash] = useState<{ start: number; query: string } | null>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
   const [phase, setPhase] = useState<Phase>("idle");
   const [bubble, setBubble] = useState<Bubble | null>(null);
   const [ready, setReady] = useState(false);
@@ -107,6 +117,34 @@ export function PetApp() {
   const voiceTarget = useRef<"send" | "input">("send");
   const dragRef = useRef<{ sx: number; sy: number; dragged: boolean } | null>(null);
   const suppressClick = useRef(false);
+
+  // 输入框输入 / 时，简要列出已安装的技能与 MCP
+  const slashItems = useSlashItems(!!slash);
+  const slashList = useMemo(
+    () => rankSlashItems(slashItems, slash?.query ?? "", 5),
+    [slashItems, slash],
+  );
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slash?.query]);
+  useEffect(() => {
+    if (slashIndex >= slashList.length) setSlashIndex(0);
+  }, [slashList.length, slashIndex]);
+  const pickSlash = (item: SlashItem) => {
+    if (!slash) return;
+    const el = inputRef.current;
+    const caret = el?.selectionStart ?? text.length;
+    const insert = `${item.hint} `;
+    const next = text.slice(0, slash.start) + insert + text.slice(caret);
+    const pos = slash.start + insert.length;
+    setText(next);
+    setSlash(null);
+    void enableSlashItem(item).catch(() => undefined);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(pos, pos);
+    });
+  };
 
   // 初始定位到屏幕右下角，再显示窗口，避免启动时闪烁
   useEffect(() => {
@@ -224,6 +262,7 @@ export function PetApp() {
       if (e.key === "Escape") {
         setMenu(false);
         setCompose(false);
+        setBubble(null);
         setText("");
       }
     };
@@ -614,13 +653,61 @@ export function PetApp() {
 
       {compose && (
         <div className="pet-compose">
+          {slash && (
+            <SlashMenu
+              compact
+              items={slashList}
+              index={slashIndex}
+              emptyHint="没有匹配的技能或 MCP"
+              onHover={setSlashIndex}
+              onPick={pickSlash}
+            />
+          )}
           <input
             ref={inputRef}
             value={text}
-            placeholder="想做什么事，直接跟我说"
-            title="/t 任务、/n 备忘、/p 密钥、? 搜索；其他内容交给 AI"
-            onChange={(e) => setText(e.target.value)}
+            placeholder="想做什么事，/ 选技能或 MCP"
+            title="/ 选择技能或 MCP；/t 任务、/n 备忘、/p 密钥、? 搜索"
+            onChange={(e) => {
+              const value = e.target.value;
+              setText(value);
+              const caret = e.target.selectionStart ?? value.length;
+              setSlash(detectSlash(value, caret));
+            }}
+            onClick={(e) => {
+              const el = e.currentTarget;
+              setSlash(detectSlash(el.value, el.selectionStart ?? el.value.length));
+            }}
+            onBlur={() => setSlash(null)}
             onKeyDown={(e) => {
+              if (slash && slashList.length > 0) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setSlashIndex((i) => (i + 1) % slashList.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setSlashIndex((i) => (i - 1 + slashList.length) % slashList.length);
+                  return;
+                }
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  pickSlash(slashList[slashIndex]);
+                  return;
+                }
+                if (e.key === "Tab") {
+                  e.preventDefault();
+                  pickSlash(slashList[slashIndex]);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSlash(null);
+                  return;
+                }
+              }
               if (e.key === "Enter") {
                 e.preventDefault();
                 send(text);
@@ -628,6 +715,7 @@ export function PetApp() {
                 e.preventDefault();
                 setCompose(false);
                 setText("");
+                setSlash(null);
               }
             }}
           />
@@ -707,6 +795,11 @@ export function PetApp() {
           onClick={() => {
             if (suppressClick.current) {
               suppressClick.current = false;
+              return;
+            }
+            // 气泡打开时，点击桌宠直接关闭气泡
+            if (bubble) {
+              setBubble(null);
               return;
             }
             roboSay("robo:react");
