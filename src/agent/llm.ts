@@ -1,0 +1,196 @@
+import { api } from "../api";
+import type { AiModelConfig } from "../ai";
+import type { ChatResult, OpenAiToolCall, StoredMessage } from "./types";
+import type { ToolSpec } from "./types";
+
+function toApiMessages(messages: StoredMessage[]) {
+  return messages.map((m) => {
+    const base: Record<string, unknown> = { role: m.role, content: m.content ?? "" };
+    if (m.role === "assistant" && m.tool_calls?.length) base.tool_calls = m.tool_calls;
+    if (m.role === "tool") {
+      base.tool_call_id = m.tool_call_id;
+      if (m.name) base.name = m.name;
+    }
+    return base;
+  });
+}
+
+function normalizeCalls(raw: any[]): OpenAiToolCall[] {
+  return (raw ?? []).map((c, i) => ({
+    id: typeof c?.id === "string" && c.id ? c.id : `call_${Date.now()}_${i}`,
+    type: "function",
+    function: {
+      name: String(c?.function?.name ?? ""),
+      arguments:
+        typeof c?.function?.arguments === "string"
+          ? c.function.arguments
+          : JSON.stringify(c?.function?.arguments ?? {}),
+    },
+  }));
+}
+
+function parseCompletion(data: any): ChatResult {
+  const message = data?.choices?.[0]?.message ?? {};
+  return {
+    content: typeof message.content === "string" ? message.content : "",
+    toolCalls: normalizeCalls(message.tool_calls),
+    finishReason: data?.choices?.[0]?.finish_reason,
+  };
+}
+
+async function proxyCompletion(
+  url: string,
+  key: string,
+  payload: string,
+  signal: AbortSignal,
+  onDelta: (text: string) => void,
+): Promise<ChatResult> {
+  const res = await api.llmChat(url, key, payload);
+  if (signal.aborted) throw new DOMException("已停止", "AbortError");
+  if (!res.ok) {
+    const hint =
+      res.status === 400 || res.status === 404
+        ? "（可能是当前模型不支持工具调用，请在 AI 服务中更换模型）"
+        : "";
+    throw new Error(
+      `请求失败（${res.status}）${hint}${res.body ? `：${res.body.slice(0, 200)}` : ""}`,
+    );
+  }
+  let data: any;
+  try {
+    data = JSON.parse(res.body);
+  } catch {
+    throw new Error("接口返回了无法解析的内容，请检查接口地址是否为 OpenAI 兼容格式");
+  }
+  const result = parseCompletion(data);
+  if (result.content) onDelta(result.content);
+  return result;
+}
+
+export async function streamChat(opts: {
+  model: AiModelConfig;
+  messages: StoredMessage[];
+  tools: ToolSpec[];
+  signal: AbortSignal;
+  onDelta: (text: string) => void;
+}): Promise<ChatResult> {
+  const base = (opts.model.base ?? "").replace(/\/+$/, "");
+  const url = `${base}/chat/completions`;
+  const key = opts.model.key.trim();
+  const request = {
+    model: opts.model.model,
+    messages: toApiMessages(opts.messages),
+    tools: opts.tools.map((t) => ({
+      type: "function",
+      function: { name: t.name, description: t.description, parameters: t.parameters },
+    })),
+    tool_choice: "auto",
+  };
+  const payload = JSON.stringify({ ...request, stream: true });
+  const payloadPlain = JSON.stringify({ ...request, stream: false });
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${key}`,
+      },
+      signal: opts.signal,
+      body: payload,
+    });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw e;
+    // 本地服务或未开启 CORS 时，浏览器直连会失败，改用系统 curl 代理
+    return proxyCompletion(url, key, payloadPlain, opts.signal, opts.onDelta);
+  }
+
+  if (!res.ok) {
+    const detail = await res.text().catch(() => "");
+    const hint =
+      res.status === 400 || res.status === 404
+        ? "（可能是当前模型不支持工具调用，请在 AI 服务中更换模型）"
+        : "";
+    throw new Error(`请求失败（${res.status}）${hint}${detail ? `：${detail.slice(0, 200)}` : ""}`);
+  }
+
+  const contentType = res.headers.get("content-type") ?? "";
+  if (!contentType.includes("text/event-stream") || !res.body) {
+    const data = await res.json();
+    return parseCompletion(data);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let content = "";
+  let finishReason: string | undefined;
+  const calls: { id?: string; name?: string; args: string }[] = [];
+
+  const handleEvent = (payload: string) => {
+    const data = payload.trim();
+    if (!data || data === "[DONE]") return;
+    let json: any;
+    try {
+      json = JSON.parse(data);
+    } catch {
+      return;
+    }
+    const choice = json?.choices?.[0];
+    if (!choice) return;
+    if (choice.finish_reason) finishReason = choice.finish_reason;
+    const delta = choice.delta ?? {};
+    if (typeof delta.content === "string" && delta.content) {
+      content += delta.content;
+      opts.onDelta(delta.content);
+    }
+    const tcs = delta.tool_calls;
+    if (Array.isArray(tcs)) {
+      for (const tc of tcs) {
+        const idx = typeof tc.index === "number" ? tc.index : calls.length;
+        while (calls.length <= idx) calls.push({ args: "" });
+        const slot = calls[idx];
+        if (typeof tc.id === "string" && tc.id) slot.id = tc.id;
+        if (typeof tc.function?.name === "string" && tc.function.name) {
+          slot.name = tc.function.name;
+        }
+        if (typeof tc.function?.arguments === "string") {
+          slot.args += tc.function.arguments;
+        }
+      }
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split(/\r?\n\r?\n/);
+    buffer = parts.pop() ?? "";
+    for (const part of parts) {
+      const lines = part.split(/\r?\n/);
+      const dataLines = lines
+        .filter((l) => l.startsWith("data:"))
+        .map((l) => l.slice(5).trim());
+      if (dataLines.length) handleEvent(dataLines.join("\n"));
+    }
+  }
+  if (buffer.trim()) {
+    const dataLines = buffer
+      .split(/\r?\n/)
+      .filter((l) => l.startsWith("data:"))
+      .map((l) => l.slice(5).trim());
+    if (dataLines.length) handleEvent(dataLines.join("\n"));
+  }
+
+  const toolCalls: OpenAiToolCall[] = calls
+    .filter((c) => c.name)
+    .map((c, i) => ({
+      id: c.id || `call_${Date.now()}_${i}`,
+      type: "function",
+      function: { name: c.name as string, arguments: c.args || "{}" },
+    }));
+
+  return { content, toolCalls, finishReason };
+}

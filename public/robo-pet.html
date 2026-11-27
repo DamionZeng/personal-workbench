@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>ROBO · 3D 桌宠</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{height:100%;overflow:hidden;background:transparent}
+  body{
+    font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
+    color:#12324f;
+    background:transparent;
+    -webkit-font-smoothing:antialiased;
+    user-select:none;
+  }
+  .halo{
+    position:fixed;left:50%;top:46%;width:72vmin;height:72vmin;transform:translate(-50%,-50%);
+    background:radial-gradient(circle,rgba(255,255,255,.95) 0%,rgba(255,255,255,.55) 40%,rgba(255,255,255,0) 70%);
+    pointer-events:none;z-index:0;
+  }
+  canvas#c{position:fixed;inset:0;display:block;z-index:1;cursor:grab;touch-action:none}
+  canvas#c.grabbing{cursor:grabbing}
+
+  /* —— 品牌 —— */
+  .brand{position:fixed;left:30px;top:26px;z-index:5;pointer-events:none}
+  .brand .row{display:flex;align-items:center;gap:9px}
+  .brand .dot{width:8px;height:8px;border-radius:50%;background:#1E8FF2;box-shadow:0 0 0 4px rgba(30,143,242,.16)}
+  .brand h1{font-size:16px;font-weight:800;letter-spacing:.22em;color:#0f3557}
+  .brand p{margin-top:6px;font-size:11.5px;letter-spacing:.08em;color:#7d99b5;font-weight:500}
+
+  /* —— 对话气泡 —— */
+  .bubble{
+    position:fixed;left:50%;top:8.5%;z-index:6;transform:translate(-50%,10px) scale(.94);
+    padding:11px 20px;border-radius:18px;background:#fff;color:#123a5e;
+    font-size:14.5px;font-weight:600;letter-spacing:.01em;white-space:nowrap;
+    box-shadow:0 18px 40px -20px rgba(16,66,120,.55),0 2px 0 rgba(255,255,255,.9) inset;
+    opacity:0;pointer-events:none;transition:opacity .3s ease,transform .42s cubic-bezier(.2,.9,.3,1.5)
+  }
+  .bubble.show{opacity:1;transform:translate(-50%,0) scale(1)}
+  .bubble::after{
+    content:'';position:absolute;left:50%;bottom:-5px;width:13px;height:13px;background:#fff;
+    transform:translateX(-50%) rotate(45deg);border-radius:3px
+  }
+
+  /* —— 底部控制台 —— */
+  .dock{
+    position:fixed;left:50%;bottom:26px;z-index:7;transform:translateX(-50%);
+    display:flex;align-items:center;gap:2px;padding:7px;
+    background:rgba(255,255,255,.74);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+    border:1px solid rgba(255,255,255,.95);border-radius:999px;
+    box-shadow:0 24px 50px -24px rgba(18,66,120,.6),0 1px 0 rgba(255,255,255,.9) inset;
+    max-width:calc(100vw - 24px)
+  }
+  .btn{
+    display:flex;align-items:center;gap:7px;border:0;background:transparent;padding:10px 14px;border-radius:999px;
+    font-family:inherit;font-size:13.5px;font-weight:600;color:#2f5473;cursor:pointer;
+    transition:background .18s,color .18s,transform .18s;white-space:nowrap
+  }
+  .btn span{font-size:15px;line-height:1}
+  .btn em{font-style:normal}
+  .btn:hover{background:rgba(30,143,242,.11);color:#0d6fd0;transform:translateY(-1px)}
+  .btn:active{transform:translateY(0) scale(.96)}
+
+  .divider{width:1px;height:22px;background:rgba(30,80,130,.13);margin:0 8px}
+  .swatches{display:flex;gap:8px;padding-right:8px}
+  .sw{
+    width:19px;height:19px;border-radius:50%;border:2px solid #fff;cursor:pointer;
+    box-shadow:0 3px 8px rgba(20,60,110,.28);transition:transform .18s,box-shadow .18s;padding:0
+  }
+  .sw:hover{transform:scale(1.14)}
+  .sw.active{box-shadow:0 0 0 2px #fff,0 0 0 4px rgba(30,143,242,.6)}
+
+  .hint{
+    position:fixed;right:28px;bottom:34px;z-index:5;font-size:11.5px;letter-spacing:.06em;
+    color:#8aa6c1;font-weight:500;pointer-events:none
+  }
+
+  @media (max-width:640px){
+    .btn em{display:none}
+    .btn{padding:11px 13px}
+    .brand{left:18px;top:16px}
+    .brand h1{font-size:14px}
+    .brand p{font-size:10.5px}
+    .hint{display:none}
+    .dock{bottom:16px}
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<script type="module">
+let THREE;
+try{
+  THREE = await import('./vendor/three.module.min.js');
+}catch(e){
+  try{
+    THREE = await import('https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js');
+  }catch(err){
+    document.body.innerHTML =
+      '<div style="position:fixed;inset:0;display:grid;place-items:center;font-size:12px;color:#3b5b7a">' +
+      '3D 引擎加载失败，请检查网络 🙂</div>';
+    throw err;
+  }
+}
+
+/* ========================= 基础工具 ========================= */
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const easeOutBack = x => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+const easeInOutCubic = x => x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+
+function roundedRect(w, h, r, corners){
+  const c = corners || {};
+  const tl = c.tl ?? r, tr = c.tr ?? r, br = c.br ?? r, bl = c.bl ?? r;
+  const x0 = -w / 2, y0 = -h / 2, x1 = w / 2, y1 = h / 2;
+  const s = new THREE.Shape();
+  s.moveTo(x0 + bl, y0);
+  s.lineTo(x1 - br, y0);
+  if (br > 0) s.quadraticCurveTo(x1, y0, x1, y0 + br);
+  s.lineTo(x1, y1 - tr);
+  if (tr > 0) s.quadraticCurveTo(x1, y1, x1 - tr, y1);
+  s.lineTo(x0 + tl, y1);
+  if (tl > 0) s.quadraticCurveTo(x0, y1, x0, y1 - tl);
+  s.lineTo(x0, y0 + bl);
+  if (bl > 0) s.quadraticCurveTo(x0, y0, x0 + bl, y0);
+  return s;
+}
+
+function extrude(shape, depth, bevel){
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth, bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel,
+    bevelOffset: 0, bevelSegments: 6, curveSegments: 32, steps: 1
+  });
+  geo.center();
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/* ========================= 渲染器 / 场景 ========================= */
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.02;
+if ('outputColorSpace' in renderer) renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(30, window.innerWidth / window.innerHeight, 0.1, 100);
+let camBase = 7.0, zoom = 1;
+
+/* —— 环境反射（程序生成的柔光棚） —— */
+(function buildEnv(){
+  const cv = document.createElement('canvas');
+  cv.width = 512; cv.height = 256;
+  const ctx = cv.getContext('2d');
+  const g = ctx.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, '#ffffff');
+  g.addColorStop(0.42, '#eef6ff');
+  g.addColorStop(0.72, '#cddff2');
+  g.addColorStop(1, '#a9c2db');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 512, 256);
+
+  const blob = (x, y, r, col, a) => {
+    const rg = ctx.createRadialGradient(x, y, 0, x, y, r);
+    rg.addColorStop(0, col); rg.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.globalAlpha = a; ctx.fillStyle = rg;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1;
+  };
+  blob(150, 60, 120, '#ffffff', 0.95);
+  blob(380, 90, 90, '#dcecff', 0.8);
+  blob(280, 30, 70, '#ffffff', 0.9);
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromEquirectangular(tex).texture;
+  pmrem.dispose();
+  tex.dispose();
+})();
+
+/* —— 灯光 —— */
+scene.add(new THREE.HemisphereLight(0xffffff, 0xd3e0f0, 1.15));
+
+const key = new THREE.DirectionalLight(0xffffff, 2.6);
+key.position.set(4.5, 7.5, 6);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.left = -5; key.shadow.camera.right = 5;
+key.shadow.camera.top = 5; key.shadow.camera.bottom = -5;
+key.shadow.camera.near = 0.5; key.shadow.camera.far = 26;
+key.shadow.normalBias = 0.03;
+key.shadow.radius = 6;
+scene.add(key);
+
+const fill = new THREE.DirectionalLight(0xd6e8ff, 1.3);
+fill.position.set(-6.5, 2.5, 4.5);
+scene.add(fill);
+
+const rim = new THREE.DirectionalLight(0xffffff, 1.6);
+rim.position.set(-1.5, 3.5, -7);
+scene.add(rim);
+
+/* ========================= 建模 ========================= */
+const petRoot = new THREE.Group();
+const pet = new THREE.Group();
+petRoot.add(pet);
+scene.add(petRoot);
+
+const BASE_Y = 0.12;
+petRoot.position.y = BASE_Y;
+
+const shellMat = new THREE.MeshPhysicalMaterial({
+  color: new THREE.Color('#1E8FF2'), roughness: 0.26, metalness: 0.0,
+  clearcoat: 1, clearcoatRoughness: 0.10, envMapIntensity: 0.9
+});
+const faceMat = new THREE.MeshPhysicalMaterial({
+  color: new THREE.Color('#F7FBFF'), roughness: 0.3, metalness: 0.0,
+  clearcoat: 1, clearcoatRoughness: 0.22, envMapIntensity: 0.75
+});
+const eyeMat = new THREE.MeshPhysicalMaterial({
+  color: new THREE.Color('#1786EA'), roughness: 0.16, metalness: 0.0,
+  clearcoat: 1, clearcoatRoughness: 0.08, envMapIntensity: 0.8,
+  emissive: new THREE.Color('#0a4e9c'), emissiveIntensity: 0.28,
+  transparent: true, opacity: 1
+});
+const happyMat = eyeMat.clone();
+happyMat.emissiveIntensity = 0.28;
+
+const pickTargets = [];
+
+/* —— 头 —— */
+const HEAD = { w: 2.55, h: 2.10, r: 0.62, depth: 0.30, bevel: 0.16 };
+const headFront = HEAD.depth / 2 + HEAD.bevel;           // ≈ 0.31
+const head = new THREE.Mesh(
+  extrude(roundedRect(HEAD.w, HEAD.h, HEAD.r), HEAD.depth, HEAD.bevel),
+  shellMat
+);
+head.castShadow = true; head.receiveShadow = true;
+pet.add(head); pickTargets.push(head);
+
+/* —— 白色面板 —— */
+const FACE = { w: 1.95, h: 1.50, r: 0.46, depth: 0.10, bevel: 0.09 };
+const faceHalf = FACE.depth / 2 + FACE.bevel;
+const faceZ = headFront + faceHalf - 0.10;
+const face = new THREE.Mesh(
+  extrude(roundedRect(FACE.w, FACE.h, FACE.r), FACE.depth, FACE.bevel),
+  faceMat
+);
+face.position.z = faceZ;
+face.castShadow = true;
+pet.add(face); pickTargets.push(face);
+const faceFront = faceZ + faceHalf;
+
+/* —— 眼睛 —— */
+const eyeOpenGroup = new THREE.Group();
+eyeOpenGroup.position.set(0, 0.06, faceFront - 0.015);
+pet.add(eyeOpenGroup);
+
+const EYE = { w: 0.30, h: 0.66 };
+const eyeGeo = extrude(roundedRect(EYE.w, EYE.h, EYE.w / 2), 0.05, 0.04);
+[-0.40, 0.40].forEach(x => {
+  const e = new THREE.Mesh(eyeGeo, eyeMat);
+  e.position.x = x;
+  e.castShadow = true;
+  eyeOpenGroup.add(e);
+  pickTargets.push(e);
+});
+
+/* —— 开心眼（∩ 弧线） —— */
+const happyGroup = new THREE.Group();
+happyGroup.position.copy(eyeOpenGroup.position);
+pet.add(happyGroup);
+const arcGeo = new THREE.TorusGeometry(0.155, 0.038, 12, 40, Math.PI);
+[-0.40, 0.40].forEach(x => {
+  const m = new THREE.Mesh(arcGeo, happyMat);
+  m.position.set(x, 0.02, 0);
+  happyGroup.add(m);
+});
+happyGroup.visible = false;
+
+/* —— 耳翼 —— */
+const earGeo = extrude(roundedRect(0.20, 0.58, 0.09), 0.26, 0.07);
+[-1.42, 1.42].forEach(x => {
+  const ear = new THREE.Mesh(earGeo, shellMat);
+  ear.position.set(x, 0.04, -0.02);
+  ear.castShadow = true;
+  pet.add(ear); pickTargets.push(ear);
+});
+
+/* —— 下巴 —— */
+const chinGeo = extrude(
+  roundedRect(1.05, 0.34, 0.05, { tl: 0.05, tr: 0.05, br: 0.17, bl: 0.17 }),
+  0.26, 0.09
+);
+const chin = new THREE.Mesh(chinGeo, shellMat);
+chin.position.set(0, -1.21, -0.02);
+chin.castShadow = true; chin.receiveShadow = true;
+pet.add(chin); pickTargets.push(chin);
+
+/* —— 空气中漂浮的微尘 —— */
+(function dust(){
+  const n = 70, pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++){
+    pos[i * 3] = (Math.random() - 0.5) * 12;
+    pos[i * 3 + 1] = (Math.random() - 0.5) * 7;
+    pos[i * 3 + 2] = (Math.random() - 0.5) * 8 - 1;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const m = new THREE.PointsMaterial({
+    size: 0.055, color: 0x8fb8e0, transparent: true, opacity: 0.55,
+    depthWrite: false, sizeAttenuation: true
+  });
+  const pts = new THREE.Points(g, m);
+  pts.name = 'dust';
+  scene.add(pts);
+})();
+const dust = scene.getObjectByName('dust');
+
+/* ========================= 表情粒子 ========================= */
+const emojiTex = {};
+function emojiTexture(ch){
+  if (emojiTex[ch]) return emojiTex[ch];
+  const s = 128, cv = document.createElement('canvas');
+  cv.width = cv.height = s;
+  const ctx = cv.getContext('2d');
+  ctx.font = `${s * 0.8}px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(ch, s / 2, s * 0.54);
+  const t = new THREE.CanvasTexture(cv);
+  t.colorSpace = THREE.SRGBColorSpace;
+  emojiTex[ch] = t;
+  return t;
+}
+
+const particles = [];
+function spawnEmoji(ch, x0){
+  const mat = new THREE.SpriteMaterial({
+    map: emojiTexture(ch), transparent: true, depthWrite: false, opacity: 1
+  });
+  const sp = new THREE.Sprite(mat);
+  const sc = 0.32 + Math.random() * 0.22;
+  sp.scale.set(sc, sc, 1);
+  sp.position.set(
+    (x0 ?? 0) + (Math.random() - 0.5) * 1.6,
+    0.35 + Math.random() * 0.7,
+    0.75 + Math.random() * 0.5
+  );
+  petRoot.add(sp);
+  particles.push({
+    sp, vy: 0.85 + Math.random() * 0.55, vx: (Math.random() - 0.5) * 0.55,
+    life: 0, max: 1.4 + Math.random() * 0.7, base: sc
+  });
+}
+
+function updateParticles(dt){
+  for (let i = particles.length - 1; i >= 0; i--){
+    const p = particles[i];
+    p.life += dt;
+    const k = p.life / p.max;
+    p.sp.position.y += p.vy * dt;
+    p.sp.position.x += p.vx * dt;
+    p.vy *= (1 - dt * 0.6);
+    p.sp.material.opacity = k < 0.55 ? 1 : Math.max(0, 1 - (k - 0.55) / 0.45);
+    const s = p.base * (1 + k * 0.25);
+    p.sp.scale.set(s, s, 1);
+    if (p.life >= p.max){
+      petRoot.remove(p.sp);
+      p.sp.material.dispose();
+      particles.splice(i, 1);
+    }
+  }
+}
+
+/* ========================= 状态 ========================= */
+const SPIN_DUR = 0.92;
+const BLINK_DUR = 0.17;
+
+let t = 0, introT = 0;
+let jumpY = 0, jumpV = 0;
+let spinT = 0;
+let blinkT = 0, blinkClock = 2.2, blinkAmt = 1, eyeSY = 1;
+let happyUntil = -1;
+let sleeping = false;
+const look = new THREE.Vector2(0, 0);
+const lookT = new THREE.Vector2(0, 0);
+
+/* —— 相机控制 —— */
+let thetaT = 0, phiT = 0.10, theta = 0, phi = 0.10;
+let dragging = false, dragMoved = 0, lastX = 0, lastY = 0;
+
+/* ========================= 交互 ========================= */
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+
+function hitPet(cx, cy){
+  ndc.x = (cx / window.innerWidth) * 2 - 1;
+  ndc.y = -(cy / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(ndc, camera);
+  return raycaster.intersectObjects(pickTargets, false).length > 0;
+}
+
+function doJump(v){ jumpV = v; }
+function doSpin(){ spinT = SPIN_DUR; }
+function beHappy(dur){ happyUntil = t + dur; }
+
+function react(){
+  if (sleeping){
+    sleeping = false;
+    doJump(3.2);
+    return;
+  }
+  doJump(4.4);
+  doSpin();
+  beHappy(2.0);
+  ['❤️', '✨', '💙'].forEach((e, i) => spawnEmoji(e, (i - 1) * 0.4));
+  spawnEmoji('⭐');
+}
+
+// 外层桌宠窗口触发互动
+window.addEventListener('message', e => {
+  const act = e.data;
+  if (act === 'robo:react') react();
+  else if (act === 'robo:wave'){
+    if (sleeping) sleeping = false;
+    doJump(3.6); beHappy(1.6);
+    spawnEmoji('👋', 0.9); spawnEmoji('✨');
+  }
+  else if (act === 'robo:spin'){
+    if (sleeping) sleeping = false;
+    doSpin(); doJump(3.4); beHappy(1.8);
+  }
+  else if (act === 'robo:love'){
+    if (sleeping) sleeping = false;
+    beHappy(2.4); doJump(2.4);
+    ['❤️', '💗', '✨'].forEach((em, i) => spawnEmoji(em, (i - 1) * 0.5));
+  }
+});
+
+canvas.addEventListener('pointerdown', e => {
+  dragging = true; dragMoved = 0;
+  lastX = e.clientX; lastY = e.clientY;
+  canvas.classList.add('grabbing');
+  canvas.setPointerCapture?.(e.pointerId);
+});
+window.addEventListener('pointermove', e => {
+  lookT.x = clamp((e.clientX / window.innerWidth) * 2 - 1, -1, 1);
+  lookT.y = clamp(-((e.clientY / window.innerHeight) * 2 - 1), -1, 1);
+
+  if (!dragging){
+    canvas.style.cursor = hitPet(e.clientX, e.clientY) ? 'pointer' : 'grab';
+    return;
+  }
+  const dx = e.clientX - lastX, dy = e.clientY - lastY;
+  lastX = e.clientX; lastY = e.clientY;
+  dragMoved += Math.abs(dx) + Math.abs(dy);
+  thetaT -= dx * 0.006;
+  phiT = clamp(phiT + dy * 0.004, -0.28, 0.85);
+});
+window.addEventListener('pointerup', e => {
+  if (!dragging) return;
+  dragging = false;
+  canvas.classList.remove('grabbing');
+  if (dragMoved < 8 && hitPet(e.clientX, e.clientY)) react();
+});
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  zoom = clamp(zoom + e.deltaY * 0.0009, 0.72, 1.45);
+}, { passive: false });
+
+/* —— 配色 —— */
+const THEMES = [
+  { shell: '#1E8FF2', face: '#F7FBFF', eye: '#1786EA' },
+  { shell: '#22C08B', face: '#F4FFFB', eye: '#14A574' },
+  { shell: '#FF8A4C', face: '#FFF8F3', eye: '#F2712F' },
+  { shell: '#8B7CF6', face: '#FAF8FF', eye: '#6F5BE8' },
+  { shell: '#FF6FA5', face: '#FFF7FA', eye: '#EE4E8B' }
+];
+const targetShell = new THREE.Color(THEMES[0].shell);
+const targetFace = new THREE.Color(THEMES[0].face);
+const targetEye = new THREE.Color(THEMES[0].eye);
+
+/* ========================= 尺寸自适应 ========================= */
+function resize(){
+  const w = window.innerWidth, h = window.innerHeight;
+  camera.aspect = w / h;
+  camBase = w / h < 0.78 ? 8.8 : (w / h < 1.2 ? 7.8 : 7.0);
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+}
+window.addEventListener('resize', resize);
+resize();
+
+/* ========================= 主循环 ========================= */
+const clock = new THREE.Clock();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) clock.getDelta(); });
+
+function animate(){
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  t += dt;
+
+  /* 入场 */
+  if (introT < 1){
+    introT = Math.min(1, introT + dt / 1.0);
+    petRoot.scale.setScalar(Math.max(0.001, easeOutBack(introT)));
+  } else if (petRoot.scale.x !== 1){
+    petRoot.scale.setScalar(1);
+  }
+
+  /* 视线跟随 */
+  const k = 1 - Math.pow(0.0009, dt);
+  look.x += (lookT.x - look.x) * k;
+  look.y += (lookT.y - look.y) * k;
+
+  /* 跳跃 */
+  if (jumpY > 0 || jumpV !== 0){
+    jumpV -= 16 * dt;
+    jumpY += jumpV * dt;
+    if (jumpY <= 0){ jumpY = 0; jumpV = 0; }
+  }
+
+  /* 浮动呼吸 */
+  const sf = sleeping ? 1 : 0;
+  const bobSpeed = 1.85 - sf * 1.15;
+  const bobAmp = 0.062 - sf * 0.038;
+  petRoot.position.y = BASE_Y + Math.sin(t * bobSpeed) * bobAmp + jumpY;
+  petRoot.position.x = look.x * 0.16;
+
+  /* 旋转 */
+  let spinExtra = 0;
+  if (spinT > 0){
+    spinT = Math.max(0, spinT - dt);
+    const p = 1 - spinT / SPIN_DUR;
+    spinExtra = easeInOutCubic(p) * Math.PI * 2;
+  }
+  pet.rotation.y = look.x * 0.34 + Math.sin(t * 0.55) * 0.035 + spinExtra;
+  pet.rotation.x = -look.y * 0.16;
+  pet.rotation.z = Math.sin(t * 1.15) * 0.016;
+
+  /* 挤压拉伸 */
+  const stretch = clamp(jumpV * 0.026, -0.085, 0.12);
+  pet.scale.set(1 - stretch * 0.55, 1 + stretch, 1 - stretch * 0.55);
+
+  /* 眨眼 */
+  const canBlink = !sleeping && t > happyUntil;
+  if (canBlink){
+    if (blinkT > 0){
+      blinkT = Math.max(0, blinkT - dt);
+      blinkAmt = Math.sin(Math.PI * (1 - blinkT / BLINK_DUR));
+    } else {
+      blinkAmt += (0 - blinkAmt) * Math.min(1, dt * 20);
+      blinkClock -= dt;
+      if (blinkClock <= 0){ blinkClock = 2.4 + Math.random() * 3.2; blinkT = BLINK_DUR; }
+    }
+  } else {
+    blinkAmt += (0 - blinkAmt) * Math.min(1, dt * 20);
+  }
+
+  /* 表情过渡 */
+  const happyTarget = (!sleeping && t < happyUntil) ? 1 : 0;
+  const openTarget = happyTarget ? 0 : 1;
+  eyeMat.opacity += (openTarget - eyeMat.opacity) * Math.min(1, dt * 12);
+  happyMat.opacity += (happyTarget - happyMat.opacity) * Math.min(1, dt * 12);
+  eyeOpenGroup.visible = eyeMat.opacity > 0.02;
+  happyGroup.visible = happyMat.opacity > 0.02;
+
+  const targetSY = sleeping ? 0.14 : (1 - 0.86 * blinkAmt);
+  eyeSY += (targetSY - eyeSY) * Math.min(1, dt * 16);
+  eyeOpenGroup.scale.set(1, eyeSY, 1);
+
+  /* 眼睛在面板上轻微位移 */
+  const ex = look.x * 0.075, ey = 0.06 + look.y * 0.05;
+  eyeOpenGroup.position.x = ex; eyeOpenGroup.position.y = ey;
+  happyGroup.position.x = ex; happyGroup.position.y = ey + 0.01;
+
+  /* 睡觉：飘小 Z */
+  if (sleeping){
+    if (!animate._z || t - animate._z > 1.5){ animate._z = t; spawnEmoji('💤', 0.7); }
+  }
+
+  /* 相机 */
+  theta += (thetaT - theta) * (1 - Math.pow(0.0001, dt));
+  phi += (phiT - phi) * (1 - Math.pow(0.0001, dt));
+  const d = camBase * zoom;
+  camera.position.set(
+    Math.sin(theta) * Math.cos(phi) * d,
+    Math.sin(phi) * d + 0.55,
+    Math.cos(theta) * Math.cos(phi) * d
+  );
+  camera.lookAt(0, 0.02, 0);
+
+  /* 粒子 / 微尘 */
+  updateParticles(dt);
+  if (dust){
+    dust.rotation.y += dt * 0.03;
+    dust.position.y = Math.sin(t * 0.35) * 0.12;
+  }
+
+  /* 配色渐变 */
+  const ck = Math.min(1, dt * 5);
+  shellMat.color.lerp(targetShell, ck);
+  faceMat.color.lerp(targetFace, ck);
+  eyeMat.color.lerp(targetEye, ck);
+  happyMat.color.lerp(targetEye, ck);
+
+  renderer.render(scene, camera);
+}
+
+animate();
+</script>
+</body>
+</html>
