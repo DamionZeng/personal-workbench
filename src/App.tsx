@@ -19,6 +19,7 @@ import { Resources } from "./pages/Resources";
 import { Assistant } from "./pages/Assistant";
 import { Plugins } from "./pages/Plugins";
 import { runningSessions } from "./agent/running";
+import type { View } from "./types";
 
 function CurrentPage({ unread }: { unread: number }) {
   const view = useApp((s) => s.view);
@@ -97,6 +98,20 @@ export default function App() {
   useEffect(() => {
     if (view === "dashboard") refreshUnread();
   }, [view]);
+
+  // 回退等需要刷新页面的操作后，恢复到刷新前的界面与会话
+  useEffect(() => {
+    try {
+      const savedView = sessionStorage.getItem("pw:resume-view");
+      const savedSession = sessionStorage.getItem("pw:resume-session");
+      sessionStorage.removeItem("pw:resume-view");
+      sessionStorage.removeItem("pw:resume-session");
+      if (savedView) useApp.getState().setView(savedView as View);
+      if (savedSession) useApp.getState().setAgentSessionId(savedSession);
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   // 初始化
   useEffect(() => {

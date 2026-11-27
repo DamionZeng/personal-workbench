@@ -224,7 +224,7 @@ pub fn subscription_action(state: State<'_, AppState>, id: String, action: Strin
     let conn = state.db.lock().unwrap();
     let result = subscriptions::apply_action(&conn, &state, &id, &action);
     drop(conn);
-    if let Ok(mut c) = state.db.lock() {
+    if let Ok(c) = state.db.lock() {
         subscriptions::sync(&c, &state);
     }
     result

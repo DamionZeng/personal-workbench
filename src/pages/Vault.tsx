@@ -107,7 +107,6 @@ function VaultSetup() {
       <div className="page-head">
         <div>
           <h1>保险库</h1>
-          <p>敏感信息使用主密码加密保存</p>
         </div>
       </div>
       <div className="page-body">
@@ -197,7 +196,6 @@ function VaultLock() {
       <div className="page-head">
         <div>
           <h1>保险库</h1>
-          <p>{vault.count} 条加密记录 · 已锁定</p>
         </div>
       </div>
       <div className="page-body">
@@ -465,9 +463,6 @@ function VaultMain() {
       <div className="page-head">
         <div>
           <h1>保险库</h1>
-          <p>
-            {vault.count} 条加密记录 · 已解锁
-          </p>
         </div>
         <div className="spacer" />
 

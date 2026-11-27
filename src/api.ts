@@ -241,16 +241,34 @@ export const api = {
 
   // plugins · market
   marketMcpSearch: (query: string, cursor?: string | null, limit = 20) =>
-    invoke<{ items: any[]; nextCursor: string | null }>("market_mcp_search", {
+    invoke<{
+      items: any[];
+      nextCursor: string | null;
+      total?: number | null;
+      source?: string;
+      warming?: boolean;
+    }>("market_mcp_search", {
       query,
       cursor: cursor ?? null,
       limit,
     }),
-  marketSkillSearch: (query: string, limit = 24, offset = 0) =>
-    invoke<{ items: any[]; total: number; limit: number; offset: number }>(
-      "market_skill_search",
-      { query, limit, offset },
-    ),
+  mcpMarketDetail: (id: string) => invoke<any>("mcp_market_detail", { id }),
+  marketSkillSearch: (query: string, limit = 24, offset = 0, category = "") =>
+    invoke<{
+      items: any[];
+      total: number;
+      limit: number;
+      offset: number;
+      source?: string;
+      warning?: string;
+    }>("market_skill_search", {
+      query,
+      limit,
+      offset,
+      category: category || null,
+    }),
+  skillCategories: () =>
+    invoke<{ id: string; name: string }[]>("skill_categories"),
 
   // plugins · skills
   skillList: () => invoke<SkillRow[]>("skill_list"),
@@ -270,6 +288,15 @@ export const api = {
     description: string;
     subpath?: string | null;
   }) => invoke<any>("skill_install_github", payload),
+  skillInstallModelscope: (payload: {
+    id: string;
+    slug: string;
+    name: string;
+    description: string;
+    logoUrl?: string;
+  }) => invoke<any>("skill_install_modelscope", payload),
+  skillMarketPreview: (id: string) =>
+    invoke<{ readme: string; logoUrl: string }>("skill_market_preview", { id }),
   skillInstallLocal: (path: string) => invoke<any>("skill_install_local", { path }),
 
   // computer control

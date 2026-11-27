@@ -100,6 +100,7 @@ export function PetApp() {
 
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const runSessionRef = useRef("");
   const inputRef = useRef<HTMLInputElement>(null);
   const roboRef = useRef<HTMLIFrameElement>(null);
   const mediaRef = useRef<{ recorder: MediaRecorder; stream: MediaStream } | null>(null);
@@ -179,8 +180,11 @@ export function PetApp() {
   // 主窗口点击停止时，中断桌宠里正在执行的任务
   useEffect(() => {
     let un: (() => void) | undefined;
-    listen("pet-stop", () => {
+    listen<{ sessionId?: string }>("pet-stop", (e) => {
+      const target = e.payload?.sessionId;
+      if (target && runSessionRef.current && target !== runSessionRef.current) return;
       abortRef.current?.abort();
+      setBubble({ text: "正在中断…" });
     })
       .then((u) => {
         un = u;
@@ -348,6 +352,7 @@ export function PetApp() {
         );
         const controller = new AbortController();
         abortRef.current = controller;
+        runSessionRef.current = sessionId;
         let answer = "";
         let extension: Awaited<ReturnType<typeof loadAgentExtensions>> | null = null;
         try {
@@ -404,6 +409,7 @@ export function PetApp() {
         );
       } finally {
         abortRef.current = null;
+        runSessionRef.current = "";
         if (runSessionId) {
           emit("pet-run", { sessionId: runSessionId, running: false }).catch(() => undefined);
         }

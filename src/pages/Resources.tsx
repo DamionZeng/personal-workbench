@@ -179,7 +179,6 @@ export function Resources() {
       <div className="page-head" style={{ maxWidth: 1000, width: "100%", margin: "0 auto 18px" }}>
         <div>
           <h1>资料</h1>
-          <p>结构化表格 · 本地文件索引</p>
         </div>
         <div className="spacer" />
         <div className="seg">

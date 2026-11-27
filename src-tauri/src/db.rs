@@ -9,8 +9,23 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
-fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
+/// 为旧表补充新增字段
+fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> rusqlite::Result<()> {
+    let exists: i64 = conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM pragma_table_info('{}') WHERE name = ?1",
+            table
+        ),
+        [column],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        conn.execute_batch(&format!("ALTER TABLE {} ADD COLUMN {}", table, ddl))?;
+    }
+    Ok(())
+}
+
+fn migrate(conn: &Connection) -> rusqlite::Result<()> {    conn.execute_batch(
         r#"
 CREATE TABLE IF NOT EXISTS settings(
   key TEXT PRIMARY KEY,
@@ -192,6 +207,8 @@ CREATE TABLE IF NOT EXISTS mcp_servers(
   enabled INTEGER NOT NULL DEFAULT 0,
   auto_approve INTEGER NOT NULL DEFAULT 0,
   tools TEXT NOT NULL DEFAULT '[]',
+  description TEXT NOT NULL DEFAULT '',
+  icon TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -207,6 +224,7 @@ CREATE TABLE IF NOT EXISTS skills(
   market_id TEXT NOT NULL DEFAULT '',
   version TEXT NOT NULL DEFAULT '',
   enabled INTEGER NOT NULL DEFAULT 0,
+  icon TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -220,7 +238,16 @@ CREATE TABLE IF NOT EXISTS skill_files(
 "#,
     )?;
 
-    // 默认设置
+    // 旧库补齐新增字段（图标、描述）
+    ensure_column(conn, "skills", "icon", "icon TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(
+        conn,
+        "mcp_servers",
+        "description",
+        "description TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(conn, "mcp_servers", "icon", "icon TEXT NOT NULL DEFAULT ''")?;
+
     let defaults: Vec<(&str, &str)> = vec![
         ("theme", "system"),
         ("auto_lock_minutes", "10"),

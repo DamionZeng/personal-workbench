@@ -274,7 +274,6 @@ export function Notes() {
       <div className="page-head">
         <div>
           <h1>备忘</h1>
-          <p>Markdown · 双向链接 · 自动保存</p>
         </div>
         <div className="spacer" />
         <button className="btn primary" onClick={() => createNote("")}>

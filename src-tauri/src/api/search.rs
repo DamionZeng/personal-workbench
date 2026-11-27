@@ -47,15 +47,6 @@ fn score_of(title: &str, body: &str, tags: &[String], q: &str) -> Option<(i64, O
     None
 }
 
-fn field_value(item: &Value, key: &str) -> Option<String> {
-    item.get("fields")
-        .and_then(|f| f.as_array())
-        .and_then(|arr| arr.iter().find(|x| x.get("key").and_then(|k| k.as_str()) == Some(key)))
-        .and_then(|x| x.get("value"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-}
-
 pub fn vault_search_text(item: &Value) -> (String, Vec<String>) {
     let body = item
         .get("fields")

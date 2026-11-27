@@ -2427,6 +2427,7 @@ button:focus-visible, a:focus-visible, [role="option"]:focus-visible {
 .plugin-card {
   padding: 14px 15px; display: flex; flex-direction: column; gap: 9px;
   min-width: 0;
+  cursor: pointer;
 }
 .plugin-card-head {
   display: flex; align-items: flex-start; gap: 10px;

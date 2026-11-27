@@ -135,7 +135,6 @@ export function Expiry() {
       <div className="page-head" style={{ maxWidth: 960, width: "100%", margin: "0 auto 18px" }}>
         <div>
           <h1>到期与订阅</h1>
-          <p>证件 · 域名 · 服务器 · 订阅</p>
         </div>
         <div className="spacer" />
         <div className="seg">

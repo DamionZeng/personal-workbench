@@ -6,8 +6,10 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::State;
 
 use crate::AppState;
@@ -19,7 +21,22 @@ const SKILL_MAX_FILE_BYTES: usize = 512 * 1024;
 /// 技能落盘目录（位于应用数据目录下）
 pub const SKILLS_DIR: &str = "skills";
 
-/// 技能市场来源：GitHub 公开技能仓库
+/// 技能市场列表（官网同源接口，支持服务端分类筛选与搜索）
+const MS_SKILL_LIST_API: &str = "https://www.modelscope.cn/api/v1/dolphin/skills";
+const MS_CATALOGUES_API: &str = "https://www.modelscope.cn/api/v1/catalogues?Business=skills";
+const MS_SKILL_ARCHIVE: &str = "https://www.modelscope.cn/skills";
+const MS_SKILL_ZIP_MAX: u64 = 64 * 1024 * 1024;
+const MS_MCP_SITEMAP: &str = "https://www.modelscope.cn/sitemap-mcp.xml";
+const MS_MCP_DETAIL: &str = "https://www.modelscope.cn/openapi/v1/mcp/servers/";
+const MS_MCP_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const MS_MCP_CONCURRENCY: usize = 4;
+const MS_MCP_CACHE_FILE: &str = "modelscope_mcp.json";
+
+static MS_MCP_MEM: Mutex<Option<(Instant, Vec<Value>)>> = Mutex::new(None);
+static MS_MCP_BUILDING: AtomicBool = AtomicBool::new(false);
+static MS_MCP_LAST_FAIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// 技能市场来源：GitHub 公开技能仓库（魔搭不可用时的兜底）
 const SKILL_MARKET_REPOS: &[&str] = &["anthropics/skills", "vercel-labs/skills"];
 const SKILL_MARKET_TTL: Duration = Duration::from_secs(10 * 60);
 const SKILL_MARKET_CONCURRENCY: usize = 6;
@@ -77,13 +94,12 @@ fn github_headers(conn: &Connection) -> Vec<(String, String)> {
 // 市场
 // ---------------------------------------------------------------------------
 
-#[tauri::command(async)]
-pub fn market_mcp_search(
+/// 官方 MCP Registry（魔搭目录不可用时的兜底）
+fn market_mcp_search_registry(
     query: String,
     cursor: Option<String>,
-    limit: Option<i64>,
+    limit: i64,
 ) -> Result<Value, String> {
-    let limit = limit.unwrap_or(20).clamp(1, 50);
     let mut url = format!(
         "https://registry.modelcontextprotocol.io/v0/servers?limit={}",
         limit
@@ -106,6 +122,7 @@ pub fn market_mcp_search(
                 .map(|s| {
                     let name = s.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     json!({
+                        "id": name,
                         "name": name,
                         "title": s.get("title").and_then(|v| v.as_str()).unwrap_or(name),
                         "description": s.get("description").and_then(|v| v.as_str()).unwrap_or(""),
@@ -113,6 +130,7 @@ pub fn market_mcp_search(
                         "packages": s.get("packages").cloned().unwrap_or(json!([])),
                         "remotes": s.get("remotes").cloned().unwrap_or(json!([])),
                         "repository": s.get("repository").cloned().unwrap_or(Value::Null),
+                        "source": "registry",
                     })
                 })
                 .collect()
@@ -121,7 +139,346 @@ pub fn market_mcp_search(
     Ok(json!({
         "items": items,
         "nextCursor": data.pointer("/metadata/nextCursor").cloned().unwrap_or(Value::Null),
+        "total": Value::Null,
+        "source": "registry",
     }))
+}
+
+fn url_seg(raw: &str) -> String {
+    raw.split('/')
+        .map(|seg| {
+            seg.bytes()
+                .map(|b| {
+                    let c = b as char;
+                    if c.is_ascii_alphanumeric() || "-_.~@".contains(c) {
+                        c.to_string()
+                    } else {
+                        format!("%{:02X}", b)
+                    }
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn ms_cache_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("cache").join(MS_MCP_CACHE_FILE)
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn extract_mcp_ids(xml: &str) -> Vec<String> {
+    let marker = "/mcp/servers/";
+    let mut out: Vec<String> = Vec::new();
+    for seg in xml.split("<loc>").skip(1) {
+        let url = seg.split("</loc>").next().unwrap_or("").trim();
+        if let Some(pos) = url.find(marker) {
+            let id = url[pos + marker.len()..].trim_matches('/').to_string();
+            if !id.is_empty() && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+fn parse_ms_mcp_item(id: &str, d: &Value) -> Value {
+    let name = d.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+    let chinese = d
+        .get("chinese_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let title = if chinese.is_empty() { name } else { chinese };
+    let source_url = d
+        .get("source_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let repository = if source_url.is_empty() {
+        Value::Null
+    } else {
+        json!({ "url": source_url })
+    };
+    json!({
+        "id": id,
+        "name": name,
+        "title": title,
+        "description": d.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+        "version": "",
+        "packages": [],
+        "remotes": [],
+        "repository": repository,
+        "serverConfig": d.get("server_config").cloned().unwrap_or(json!([])),
+        "categories": d.get("categories").cloned().unwrap_or(json!([])),
+        "author": d.get("owner").and_then(|v| v.as_str()).unwrap_or(""),
+        "views": d.get("view_count").cloned().unwrap_or(json!(0)),
+        "isHosted": d.get("is_hosted").cloned().unwrap_or(json!(false)),
+        "sourceUrl": format!("https://www.modelscope.cn/mcp/servers/{}", id),
+        "source": "modelscope",
+        "readme": d.get("readme").and_then(|v| v.as_str()).unwrap_or(""),
+        "logoUrl": d.get("logo_url").and_then(|v| v.as_str()).unwrap_or(""),
+    })
+}
+
+/// 详情接口限流较严（429），这里做几次退避重试
+fn fetch_ms_mcp_item(id: &str) -> Option<Value> {
+    let url = format!("{}{}", MS_MCP_DETAIL, url_seg(id));
+    for attempt in 0..3 {
+        match net::get_json(&url, &[]) {
+            Ok(data) => {
+                let d = data.get("data")?;
+                return Some(parse_ms_mcp_item(id, d));
+            }
+            Err(err) => {
+                if err.contains("（429）") {
+                    std::thread::sleep(Duration::from_millis(400 * (attempt + 1)));
+                    continue;
+                }
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// 魔搭 MCP 列表接口固定返回 20 条热门服务（含中文说明）
+fn fetch_ms_mcp_hot() -> Result<Vec<Value>, String> {
+    let data = net::put_json(
+        "https://www.modelscope.cn/openapi/v1/mcp/servers",
+        &[],
+        "{}",
+    )?;
+    let rows = data
+        .pointer("/data/mcp_server_list")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let items: Vec<Value> = rows
+        .iter()
+        .map(|s| {
+            let id = s.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let name = s.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+            let chinese = s
+                .get("chinese_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let title = if chinese.is_empty() { name } else { chinese };
+            json!({
+                "id": id,
+                "name": name,
+                "title": title,
+                "description": s.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+                "version": "",
+                "packages": [],
+                "remotes": [],
+                "repository": Value::Null,
+                "serverConfig": json!([]),
+                "categories": s.get("categories").cloned().unwrap_or(json!([])),
+                "author": s.get("publisher").and_then(|v| v.as_str()).unwrap_or(""),
+                "views": s.get("view_count").cloned().unwrap_or(json!(0)),
+                "isHosted": false,
+                "sourceUrl": format!("https://www.modelscope.cn/mcp/servers/{}", id),
+                "source": "modelscope",
+                "logoUrl": s.get("logo_url").and_then(|v| v.as_str()).unwrap_or(""),
+            })
+        })
+        .collect();
+    if items.is_empty() {
+        return Err("魔搭热门 MCP 列表为空".to_string());
+    }
+    Ok(items)
+}
+
+fn build_ms_mcp_catalog(data_dir: &Path) -> Result<Vec<Value>, String> {
+    let xml = net::get_text(MS_MCP_SITEMAP, &[])?;
+    let ids = extract_mcp_ids(&xml);
+    if ids.is_empty() {
+        return Err("魔搭 MCP 目录为空".to_string());
+    }
+
+    let mut slots: Vec<Option<Value>> = vec![None; ids.len()];
+    std::thread::scope(|scope| {
+        for (chunk, out) in ids
+            .chunks(MS_MCP_CONCURRENCY)
+            .zip(slots.chunks_mut(MS_MCP_CONCURRENCY))
+        {
+            scope.spawn(move || {
+                for (i, id) in chunk.iter().enumerate() {
+                    out[i] = fetch_ms_mcp_item(id);
+                }
+            });
+        }
+    });
+
+    let items: Vec<Value> = slots.into_iter().flatten().collect();
+    if items.is_empty() {
+        return Err("魔搭 MCP 详情加载失败".to_string());
+    }
+
+    let path = ms_cache_path(data_dir);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let payload = json!({ "fetched_at": now_secs(), "items": items.clone() });
+    let _ = fs::write(&path, payload.to_string());
+
+    *MS_MCP_MEM.lock().unwrap() = Some((Instant::now(), items.clone()));
+    Ok(items)
+}
+
+/// 目录同步较慢（约 1 分钟），放到后台线程执行，避免阻塞界面
+fn ensure_ms_mcp_build(data_dir: &Path) {
+    {
+        let last = MS_MCP_LAST_FAIL.lock().unwrap();
+        if let Some(time) = last.as_ref() {
+            if time.elapsed() < Duration::from_secs(300) {
+                return;
+            }
+        }
+    }
+    if MS_MCP_BUILDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let dir = data_dir.to_path_buf();
+    std::thread::spawn(move || {
+        let ok = build_ms_mcp_catalog(&dir).is_ok();
+        MS_MCP_BUILDING.store(false, Ordering::SeqCst);
+        if !ok {
+            *MS_MCP_LAST_FAIL.lock().unwrap() = Some(Instant::now());
+        }
+    });
+}
+
+fn load_ms_mcp_catalog(data_dir: &Path) -> Result<Vec<Value>, String> {
+    {
+        let guard = MS_MCP_MEM.lock().unwrap();
+        if let Some((time, items)) = guard.as_ref() {
+            if time.elapsed() < MS_MCP_TTL && !items.is_empty() {
+                return Ok(items.clone());
+            }
+        }
+    }
+
+    let path = ms_cache_path(data_dir);
+    if let Ok(text) = fs::read_to_string(&path) {
+        if let Ok(value) = serde_json::from_str::<Value>(&text) {
+            if let Some(items) = value.get("items").and_then(|v| v.as_array()) {
+                if !items.is_empty() {
+                    let items = items.clone();
+                    let fetched = value
+                        .get("fetched_at")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    let age = now_secs() - fetched;
+                    if fetched > 0 && age >= 0 && age < MS_MCP_TTL.as_secs() as i64 {
+                        *MS_MCP_MEM.lock().unwrap() = Some((Instant::now(), items.clone()));
+                        return Ok(items);
+                    }
+                    // 过期时先用旧缓存，同时在后台刷新
+                    ensure_ms_mcp_build(data_dir);
+                    return Ok(items);
+                }
+            }
+        }
+    }
+
+    ensure_ms_mcp_build(data_dir);
+    Err("魔搭目录正在同步".to_string())
+}
+
+fn item_matches(item: &Value, keys: &[&str], q: &str) -> bool {
+    keys.iter().any(|key| match item.get(*key) {
+        Some(Value::String(s)) => s.to_lowercase().contains(q),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .any(|v| v.as_str().map(|s| s.to_lowercase().contains(q)).unwrap_or(false)),
+        _ => false,
+    })
+}
+
+fn filter_page(items: Vec<Value>, query: &str, offset: i64, limit: i64) -> (Vec<Value>, i64) {
+    let q = query.trim().to_lowercase();
+    let filtered: Vec<Value> = if q.is_empty() {
+        items
+    } else {
+        items
+            .into_iter()
+            .filter(|item| {
+                item_matches(item, &["title", "name", "description", "id", "author"], &q)
+            })
+            .collect()
+    };
+    let total = filtered.len() as i64;
+    let page = filtered
+        .into_iter()
+        .skip(offset.max(0) as usize)
+        .take(limit.max(1) as usize)
+        .collect();
+    (page, total)
+}
+
+/// MCP 市场：魔搭精选目录（中文说明、国内可直连），目录同步中先用热门 20 条；
+/// 魔搭不可用时回退官方 Registry
+#[tauri::command(async)]
+pub fn market_mcp_search(
+    state: State<'_, AppState>,
+    query: String,
+    cursor: Option<String>,
+    limit: Option<i64>,
+) -> Result<Value, String> {
+    let limit = limit.unwrap_or(20).clamp(1, 60);
+    let offset = cursor
+        .as_deref()
+        .and_then(|c| c.trim().parse::<i64>().ok())
+        .unwrap_or(0)
+        .max(0);
+
+    if let Ok(catalog) = load_ms_mcp_catalog(&state.data_dir) {
+        let (items, total) = filter_page(catalog, &query, offset, limit);
+        let next = offset + items.len() as i64;
+        return Ok(json!({
+            "items": items,
+            "nextCursor": if next < total { Some(next.to_string()) } else { None },
+            "total": total,
+            "offset": offset,
+            "source": "modelscope",
+            "warming": false,
+        }));
+    }
+
+    match fetch_ms_mcp_hot() {
+        Ok(hot) => {
+            let (items, total) = filter_page(hot, &query, offset, limit);
+            let next = offset + items.len() as i64;
+            Ok(json!({
+                "items": items,
+                "nextCursor": if next < total { Some(next.to_string()) } else { None },
+                "total": total,
+                "offset": offset,
+                "source": "modelscope",
+                "warming": true,
+            }))
+        }
+        Err(_) => market_mcp_search_registry(query, cursor, limit),
+    }
+}
+
+/// 单个服务的完整配置（用于点击「添加」时预填命令/参数）
+#[tauri::command(async)]
+pub fn mcp_market_detail(id: String) -> Result<Value, String> {
+    let id = id.trim().to_string();
+    if id.is_empty() {
+        return Err("缺少服务标识".to_string());
+    }
+    fetch_ms_mcp_item(&id).ok_or_else(|| "获取服务配置失败，请稍后重试".to_string())
 }
 
 fn fetch_skill_frontmatter(repo: &str, branch: &str, path: &str) -> Option<(String, String)> {
@@ -262,16 +619,129 @@ fn build_skill_market(headers: &[(String, String)]) -> Result<Vec<Value>, String
     Ok(items)
 }
 
-#[tauri::command(async)]
-pub fn market_skill_search(
-    state: State<'_, AppState>,
-    query: String,
-    limit: Option<i64>,
-    offset: Option<i64>,
-) -> Result<Value, String> {
-    let limit = limit.unwrap_or(24).clamp(1, 100);
-    let offset = offset.unwrap_or(0).max(0);
+fn modelscope_skill_page(
+    query: &str,
+    page: i64,
+    size: i64,
+    category: Option<&str>,
+) -> Result<(Vec<Value>, i64), String> {
+    let mut criterion: Vec<Value> = Vec::new();
+    if let Some(cat) = category.map(|c| c.trim()).filter(|c| !c.is_empty()) {
+        criterion.push(json!({
+            "Category": "L1",
+            "Predicate": "contains",
+            "StringValues": [cat],
+        }));
+    }
 
+    let body = json!({
+        "PageSize": size.clamp(1, 100),
+        "PageNumber": page.max(1),
+        "Query": query.trim(),
+        "Sort": "Default",
+        "Criterion": criterion,
+        "WithTopCollection": false,
+    })
+    .to_string();
+    let data = net::put_json(MS_SKILL_LIST_API, &[], &body)?;
+    let code = data.get("Code").and_then(|v| v.as_i64()).unwrap_or(0);
+    if code != 200 {
+        return Err(format!(
+            "技能市场返回错误（{}）{}",
+            code,
+            data.get("Message").and_then(|v| v.as_str()).unwrap_or("")
+        ));
+    }
+
+    let total = data
+        .pointer("/Data/TotalCount")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let rows = data
+        .pointer("/Data/SkillList")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if rows.is_empty() {
+        return Ok((Vec::new(), total));
+    }
+
+    let items = rows
+        .iter()
+        .map(|s| {
+            let name = s.get("Name").and_then(|v| v.as_str()).unwrap_or("");
+            let display = s
+                .get("DisplayName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let path = s.get("Path").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let id = if path.is_empty() {
+                name.to_string()
+            } else {
+                format!("{}/{}", path, name)
+            };
+            let title = if display.is_empty() { name } else { display };
+            let l1 = s.get("L1");
+            let category_name = l1
+                .and_then(|v| v.get("ChineseName"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let category_id = l1
+                .and_then(|v| v.get("CatalogID"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let org = s.get("Organization");
+            let author = org
+                .and_then(|v| v.get("FullName"))
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| org.and_then(|v| v.get("Name")).and_then(|v| v.as_str()))
+                .or_else(|| s.get("Owner").and_then(|v| v.as_str()))
+                .unwrap_or("");
+            let raw_src = s.get("SourceURL").and_then(|v| v.as_str()).unwrap_or("");
+            let source_url = if raw_src.trim().is_empty() {
+                format!("https://www.modelscope.cn/skills/{}", id)
+            } else {
+                raw_src.to_string()
+            };
+            let slug_src = format!("{}-{}", path.trim_start_matches('@'), name);
+            let logo = s
+                .get("CoverImages")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| {
+                    s.get("SourceAvatar")
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.trim().is_empty())
+                })
+                .unwrap_or("");
+            json!({
+                "id": id,
+                "marketId": id,
+                "slug": slugify(&slug_src),
+                "name": title,
+                "author": author,
+                "description": s.get("Description").and_then(|v| v.as_str()).unwrap_or(""),
+                "category": category_name,
+                "categoryId": category_id,
+                "installs": s.get("DownloadCount").and_then(|v| v.as_i64()).unwrap_or(0),
+                "views": s.get("Visits").and_then(|v| v.as_i64()).unwrap_or(0),
+                "logoUrl": logo,
+                "sourceUrl": source_url,
+                "source": "modelscope",
+            })
+        })
+        .collect();
+    Ok((items, total))
+}
+
+fn github_skill_fallback(
+    state: &AppState,
+    query: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<Value>, i64), String> {
     let cached = {
         let guard = SKILL_MARKET_CACHE.lock().unwrap();
         match guard.as_ref() {
@@ -297,37 +767,96 @@ pub fn market_skill_search(
         all
     } else {
         all.into_iter()
-            .filter(|item| {
-                ["name", "description", "slug", "category", "author"]
-                    .iter()
-                    .any(|key| {
-                        item.get(key)
-                            .and_then(|v| v.as_str())
-                            .map(|v| v.to_lowercase().contains(&q))
-                            .unwrap_or(false)
-                    })
-            })
+            .filter(|item| item_matches(item, &["name", "description", "slug", "category", "author"], &q))
             .collect()
     };
-    let total = filtered.len();
+    let total = filtered.len() as i64;
     let items: Vec<Value> = filtered
         .into_iter()
-        .skip(offset as usize)
-        .take(limit as usize)
+        .skip(offset.max(0) as usize)
+        .take(limit.max(1) as usize)
+        .map(|mut item| {
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert("source".to_string(), json!("github"));
+            }
+            item
+        })
         .collect();
-    Ok(json!({
-        "items": items,
-        "total": total,
-        "limit": limit,
-        "offset": offset,
-    }))
+    Ok((items, total))
+}
+
+/// 技能市场：优先魔搭（中文、国内直连、服务端分类筛选），失败时回退 GitHub
+#[tauri::command(async)]
+pub fn market_skill_search(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
+    category: Option<String>,
+) -> Result<Value, String> {
+    let limit = limit.unwrap_or(24).clamp(1, 100);
+    let offset = offset.unwrap_or(0).max(0);
+    let page = offset / limit + 1;
+    let skip = offset % limit;
+
+    match modelscope_skill_page(&query, page, limit, category.as_deref()) {
+        Ok((mut items, total)) => {
+            let items: Vec<Value> = items.drain(..).skip(skip as usize).collect();
+            Ok(json!({
+                "items": items,
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "source": "modelscope",
+            }))
+        }
+        Err(err) => {
+            let (items, total) = github_skill_fallback(&state, &query, limit, offset)?;
+            Ok(json!({
+                "items": items,
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "source": "github",
+                "warning": format!("技能市场暂不可用（{}），已切换到 GitHub 备用源", err),
+            }))
+        }
+    }
+}
+
+/// 技能市场的一级分类（服务端筛选用）
+#[tauri::command(async)]
+pub fn skill_categories() -> Result<Value, String> {
+    let data = net::get_json(MS_CATALOGUES_API, &[])?;
+    let rows = data
+        .pointer("/Data/Catalogues")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let items: Vec<Value> = rows
+        .iter()
+        .filter_map(|c| {
+            let id = c.get("CatalogID").and_then(|v| v.as_str())?;
+            if id.trim().is_empty() {
+                return None;
+            }
+            let name = c
+                .get("ChineseName")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| c.get("Name").and_then(|v| v.as_str()))
+                .unwrap_or(id);
+            Some(json!({ "id": id, "name": name }))
+        })
+        .collect();
+    Ok(json!(items))
 }
 
 // ---------------------------------------------------------------------------
 // 技能存储（文件夹 + 数据库索引）
 // ---------------------------------------------------------------------------
 
-const SKILL_COLUMNS: &str = "id, slug, name, description, source, source_url, market_id, version, enabled, created_at, updated_at";
+const SKILL_COLUMNS: &str = "id, slug, name, description, source, source_url, market_id, version, enabled, created_at, updated_at, icon";
 
 pub(crate) fn skills_root(data_dir: &Path) -> PathBuf {
     data_dir.join(SKILLS_DIR)
@@ -454,6 +983,32 @@ fn read_skill_body(data_dir: &Path, slug: &str) -> Option<String> {
     fs::read_to_string(skills_root(data_dir).join(slug).join("SKILL.md")).ok()
 }
 
+fn icon_extension(url: &str) -> &'static str {
+    let path = url.split('?').next().unwrap_or("");
+    match path.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
+        "png" => "png",
+        "jpg" | "jpeg" => "jpg",
+        "webp" => "webp",
+        "gif" => "gif",
+        "svg" => "svg",
+        _ => "png",
+    }
+}
+
+/// 下载图标并保存到技能目录，返回本地文件路径
+fn save_skill_icon(data_dir: &Path, slug: &str, url: &str) -> Option<String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let slug = safe_slug(slug).ok()?;
+    let dir = skills_root(data_dir).join(&slug);
+    fs::create_dir_all(&dir).ok()?;
+    let dest = dir.join(format!("icon.{}", icon_extension(url)));
+    net::download_file(url, &dest, &[], 5 * 1024 * 1024).ok()?;
+    Some(dest.to_string_lossy().to_string())
+}
+
 fn skill_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(json!({
         "id": row.get::<_, String>(0)?,
@@ -468,31 +1023,100 @@ fn skill_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "enabled": row.get::<_, i64>(8)?,
         "created_at": row.get::<_, String>(9)?,
         "updated_at": row.get::<_, String>(10)?,
+        "icon": row.get::<_, String>(11)?,
         "file_count": 0,
     }))
 }
 
 #[tauri::command(async)]
 pub fn skill_list(state: State<'_, AppState>) -> Result<Value, String> {
-    let conn = state.db.lock().unwrap();
-    let sql = format!("SELECT {} FROM skills ORDER BY updated_at DESC", SKILL_COLUMNS);
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], skill_from_row)
-        .map_err(|e| e.to_string())?;
-    let mut out: Vec<Value> = Vec::new();
-    for mut row in rows.flatten() {
+    let mut out: Vec<Value> = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let sql = format!("SELECT {} FROM skills ORDER BY updated_at DESC", SKILL_COLUMNS);
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], skill_from_row)
+            .map_err(|e| e.to_string())?;
+        let mut out: Vec<Value> = Vec::new();
+        for mut row in rows.flatten() {
+            let slug = row
+                .get("slug")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let count = list_skill_files(&state.data_dir, &slug).len();
+            if let Some(obj) = row.as_object_mut() {
+                obj.insert("file_count".to_string(), json!(count));
+            }
+            out.push(row);
+        }
+        out
+    };
+
+    // 旧安装缺少图标时，按市场标识补拉一次并落到技能目录
+    let mut filled = 0;
+    for row in out.iter_mut() {
+        if filled >= 5 {
+            break;
+        }
+        let icon = row
+            .get("icon")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if !icon.trim().is_empty() {
+            continue;
+        }
+        let market_id = row
+            .get("market_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let slug = row
             .get("slug")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let count = list_skill_files(&state.data_dir, &slug).len();
-        if let Some(obj) = row.as_object_mut() {
-            obj.insert("file_count".to_string(), json!(count));
+        if market_id.trim().is_empty() || slug.is_empty() {
+            continue;
         }
-        out.push(row);
+        let url = format!(
+            "https://www.modelscope.cn/api/v1/skills/{}",
+            url_seg(market_id.trim())
+        );
+        let Ok(data) = net::get_json(&url, &[]) else {
+            continue;
+        };
+        let logo = data
+            .pointer("/Data/CoverImages")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                data.pointer("/Data/SourceAvatar")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.trim().is_empty())
+            })
+            .unwrap_or("");
+        if logo.is_empty() {
+            continue;
+        }
+        let Some(path) = save_skill_icon(&state.data_dir, &slug, logo) else {
+            continue;
+        };
+        {
+            let conn = state.db.lock().map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE skills SET icon = ?2 WHERE slug = ?1",
+                params![slug, path],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if let Some(obj) = row.as_object_mut() {
+            obj.insert("icon".to_string(), json!(path));
+        }
+        filled += 1;
     }
+
     Ok(json!(out))
 }
 
@@ -646,6 +1270,7 @@ fn upsert_skill(
     market_id: &str,
     version: &str,
     files: &BTreeMap<String, String>,
+    icon: &str,
 ) -> Result<String, String> {
     let slug = safe_slug(slug)?;
     // 先落盘，再更新索引；正文以磁盘 SKILL.md 为准
@@ -664,8 +1289,8 @@ fn upsert_skill(
 
     conn.execute(
         "INSERT INTO skills(id, slug, name, description, body, source, source_url, market_id,
-            version, enabled, created_at, updated_at)
-         VALUES(?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, 0, ?9, ?9)
+            version, enabled, icon, created_at, updated_at)
+         VALUES(?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, 0, ?9, ?10, ?10)
          ON CONFLICT(slug) DO UPDATE SET
             name = excluded.name,
             description = excluded.description,
@@ -674,9 +1299,10 @@ fn upsert_skill(
             source_url = excluded.source_url,
             market_id = excluded.market_id,
             version = excluded.version,
+            icon = CASE WHEN excluded.icon <> '' THEN excluded.icon ELSE skills.icon END,
             updated_at = excluded.updated_at",
         params![
-            id, slug, name, description, source, source_url, market_id, version, now
+            id, slug, name, description, source, source_url, market_id, version, icon, now
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -1160,6 +1786,7 @@ pub fn skill_install_github(
             "",
             "",
             &files,
+            "",
         )?
     };
 
@@ -1172,6 +1799,197 @@ pub fn skill_install_github(
         "files": files.len(),
         "skipped": skipped,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// 技能安装（魔搭）
+// ---------------------------------------------------------------------------
+
+fn run_hidden(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
+/// 解压 zip：优先使用系统 tar（Windows 10+ 自带 bsdtar），失败时回退 PowerShell
+fn extract_zip(zip: &Path, dest: &Path) -> Result<(), String> {
+    let tar_ok = run_hidden(Command::new("tar.exe").args(["-xf"]).arg(zip).arg("-C").arg(dest))
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if tar_ok {
+        return Ok(());
+    }
+
+    let script = format!(
+        "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+        zip.to_string_lossy().replace('\'', "''"),
+        dest.to_string_lossy().replace('\'', "''")
+    );
+    let out = run_hidden(
+        Command::new("powershell.exe").args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &script,
+        ]),
+    )
+    .output()
+    .map_err(|e| format!("解压失败：{}", e))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let detail = String::from_utf8_lossy(&out.stderr);
+        Err(format!(
+            "解压失败：{}",
+            detail.chars().take(200).collect::<String>()
+        ))
+    }
+}
+
+/// 技能详情：直接读取官方详情接口的 SKILL.md 内容，无需下载技能包
+#[tauri::command(async)]
+pub fn skill_market_preview(id: String) -> Result<Value, String> {
+    let id = id.trim().to_string();
+    if id.is_empty() {
+        return Err("缺少技能标识".to_string());
+    }
+    let url = format!("https://www.modelscope.cn/api/v1/skills/{}", url_seg(&id));
+    let data = net::get_json(&url, &[])?;
+    let code = data.get("Code").and_then(|v| v.as_i64()).unwrap_or(0);
+    if code != 200 {
+        return Err(format!(
+            "获取技能详情失败（{}）{}",
+            code,
+            data.get("Message").and_then(|v| v.as_str()).unwrap_or("")
+        ));
+    }
+    let d = data
+        .get("Data")
+        .ok_or_else(|| "技能详情为空".to_string())?;
+    let readme = d
+        .get("ReadMeContent")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let logo = d
+        .get("CoverImages")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            d.get("SourceAvatar")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+        })
+        .unwrap_or("");
+    Ok(json!({
+        "readme": readme.chars().take(30_000).collect::<String>(),
+        "logoUrl": logo,
+    }))
+}
+
+#[tauri::command(async)]
+pub fn skill_install_modelscope(
+    state: State<'_, AppState>,
+    id: String,
+    slug: String,
+    name: String,
+    description: String,
+    logo_url: Option<String>,
+) -> Result<Value, String> {
+    let id = id.trim().to_string();
+    if id.is_empty() {
+        return Err("缺少魔搭技能标识".to_string());
+    }
+
+    let tmp = std::env::temp_dir().join(format!("pw-skill-{}", util::new_id()));
+    fs::create_dir_all(&tmp).map_err(|e| format!("创建临时目录失败：{}", e))?;
+
+    let result = (|| -> Result<Value, String> {
+        let zip_path = tmp.join("skill.zip");
+        let archive = format!("{}/{}/archive/zip/master", MS_SKILL_ARCHIVE, url_seg(&id));
+        net::download_file(&archive, &zip_path, &[], MS_SKILL_ZIP_MAX)?;
+
+        let extract_dir = tmp.join("content");
+        fs::create_dir_all(&extract_dir).map_err(|e| format!("创建解压目录失败：{}", e))?;
+        extract_zip(&zip_path, &extract_dir)?;
+
+        let skill_md = find_skill_md(&extract_dir)
+            .ok_or_else(|| "技能包中未找到 SKILL.md".to_string())?;
+        let skill_dir = skill_md
+            .parent()
+            .map(|p| p.to_path_buf())
+            .ok_or_else(|| "无法确定技能目录".to_string())?;
+
+        let mut files: BTreeMap<String, String> = BTreeMap::new();
+        let mut skipped: Vec<String> = vec![];
+        let mut total = 0usize;
+        collect_files(&skill_dir, &skill_dir, 0, &mut files, &mut skipped, &mut total);
+        if files.is_empty() {
+            return Err("技能包中没有可导入的文本文件".to_string());
+        }
+
+        let tail = id.rsplit('/').next().unwrap_or(&id).to_string();
+        let display_name = if name.trim().is_empty() {
+            tail
+        } else {
+            name.trim().to_string()
+        };
+        let display_desc = if description.trim().is_empty() {
+            String::new()
+        } else {
+            description.trim().to_string()
+        };
+        let final_slug = slugify(if slug.trim().is_empty() {
+            &display_name
+        } else {
+            slug.trim()
+        });
+        let source_url = format!("https://www.modelscope.cn/skills/{}", id);
+
+        let id_out = {
+            let conn = state.db.lock().map_err(|e| e.to_string())?;
+            let id_out = upsert_skill(
+                &conn,
+                &state.data_dir,
+                &final_slug,
+                &display_name,
+                &display_desc,
+                "modelscope",
+                &source_url,
+                &id,
+                "",
+                &files,
+                "",
+            )?;
+            if let Some(icon) = logo_url
+                .as_deref()
+                .and_then(|u| save_skill_icon(&state.data_dir, &final_slug, u))
+            {
+                conn.execute(
+                    "UPDATE skills SET icon = ?2 WHERE id = ?1",
+                    params![id_out, icon],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            id_out
+        };
+
+        Ok(json!({
+            "ok": true,
+            "id": id_out,
+            "slug": final_slug,
+            "name": display_name,
+            "description": display_desc,
+            "files": files.len(),
+            "skipped": skipped,
+        }))
+    })();
+
+    let _ = fs::remove_dir_all(&tmp);
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -1314,6 +2132,7 @@ pub fn skill_install_local(state: State<'_, AppState>, path: String) -> Result<V
             "",
             "",
             &files,
+            "",
         )?
     };
 

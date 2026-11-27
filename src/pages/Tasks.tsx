@@ -269,9 +269,6 @@ export function Tasks() {
       <div className="page-head">
         <div>
           <h1>{title}</h1>
-          <p>
-            {view === "trash" ? "已删除的任务保留 30 天" : `${remaining} 项待完成${tagFilter ? ` · 标签 #${tagFilter}` : ""}`}
-          </p>
         </div>
       </div>
 

@@ -38,6 +38,8 @@ export interface McpServerRow {
   tools: McpToolInfo[];
   status: "stopped" | "connecting" | "ready" | "error";
   error?: string | null;
+  description?: string;
+  icon?: string;
   created_at: string;
   updated_at: string;
 }
@@ -54,6 +56,7 @@ export interface SkillRow {
   version: string;
   enabled: number;
   file_count: number;
+  icon?: string;
   created_at: string;
   updated_at: string;
   files?: string[];

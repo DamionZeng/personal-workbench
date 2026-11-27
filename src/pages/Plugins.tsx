@@ -1,17 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import {
+  Download,
   ExternalLink,
-  FilePlus2,
-  FolderPlus,
   Plus,
   RefreshCw,
   Search,
-  Settings2,
   Trash2,
 } from "lucide-react";
 import { api } from "../api";
+import { resolveAiModel } from "../ai";
 import { useApp } from "../store";
 import type { McpServerRow, SkillRow } from "../types";
 import { invalidateExtensions } from "../agent/extensions";
@@ -32,10 +32,19 @@ interface McpDraft {
   headersText: string;
   auto_approve: boolean;
   connectAfter: boolean;
+  description?: string;
+  logoUrl?: string;
 }
 
 function msg(e: unknown) {
   return e instanceof Error ? e.message : String(e);
+}
+
+function fileUrl(raw: unknown) {
+  const target = String(raw ?? "");
+  if (!target) return "";
+  if (target.startsWith("http://") || target.startsWith("https://")) return target;
+  return convertFileSrc(target);
 }
 
 function openExternal(url: unknown) {
@@ -67,6 +76,14 @@ function argsText(args: string[]) {
   return args.join("\n");
 }
 
+function fmtCount(raw: unknown) {
+  const n = Number(raw ?? 0);
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 100000000) return `${(n / 100000000).toFixed(1)} 亿`;
+  if (n >= 10000) return `${(n / 10000).toFixed(1)} 万`;
+  return String(n);
+}
+
 function emptyDraft(): McpDraft {
   return {
     name: "",
@@ -78,6 +95,8 @@ function emptyDraft(): McpDraft {
     headersText: "",
     auto_approve: false,
     connectAfter: true,
+    description: "",
+    logoUrl: "",
   };
 }
 
@@ -93,10 +112,50 @@ function draftFromServer(s: McpServerRow): McpDraft {
     headersText: pairsText(s.headers ?? {}),
     auto_approve: s.auto_approve === 1,
     connectAfter: s.status === "ready",
+    description: s.description ?? "",
+    logoUrl: "",
   };
 }
 
 function draftFromMarket(item: any): McpDraft {
+  // 魔搭目录提供 server_config：stdio 给 command/args，托管服务给 url
+  const serverConfig: any[] = Array.isArray(item?.serverConfig) ? item.serverConfig : [];
+  const config = serverConfig[0] ?? null;
+  if (config) {
+    const entries =
+      config?.mcpServers && typeof config.mcpServers === "object"
+        ? Object.values(config.mcpServers)
+        : [];
+    const entry: any = entries[0] ?? null;
+    const params: any =
+      config?.parameters && typeof config.parameters === "object" ? config.parameters : {};
+    const envLines: string[] = [];
+    const headerLines: string[] = [];
+    for (const key of Object.keys(params)) {
+      const p = params[key];
+      const name = String(p?.name || key);
+      const line = `${name}=`;
+      if (p?.in === "header") headerLines.push(line);
+      else envLines.push(line);
+    }
+    const isStdio = Boolean(entry?.command);
+    return {
+      name: String(item?.title || item?.name || ""),
+      transport: isStdio ? "stdio" : "http",
+      command: isStdio ? String(entry?.command ?? "") : "",
+      argsText: isStdio
+        ? argsText((Array.isArray(entry?.args) ? entry.args : []).map(String))
+        : "",
+      envText: isStdio ? envLines.join("\n") : "",
+      url: isStdio ? "" : String(entry?.url ?? ""),
+      headersText: isStdio ? "" : headerLines.join("\n"),
+      auto_approve: false,
+      connectAfter: true,
+      description: String(item?.description ?? ""),
+      logoUrl: String(item?.logoUrl ?? ""),
+    };
+  }
+
   const packages: any[] = Array.isArray(item?.packages) ? item.packages : [];
   const remotes: any[] = Array.isArray(item?.remotes) ? item.remotes : [];
   const remote = remotes[0] ?? null;
@@ -143,6 +202,8 @@ function draftFromMarket(item: any): McpDraft {
     headersText: "",
     auto_approve: false,
     connectAfter: true,
+    description: String(item?.description ?? ""),
+    logoUrl: String(item?.logoUrl ?? ""),
   };
 }
 
@@ -187,6 +248,23 @@ export function Plugins() {
   const [skillLoading, setSkillLoading] = useState(false);
   const [skillSearched, setSkillSearched] = useState(false);
   const [installing, setInstalling] = useState("");
+  const [skillCategory, setSkillCategory] = useState("");
+  const [skillCategoryOptions, setSkillCategoryOptions] = useState<
+    { id: string; name: string }[]
+  >([]);
+  const [translated, setTranslated] = useState<Record<string, string>>({});
+  const [translating, setTranslating] = useState<Record<string, boolean>>({});
+
+  const [mcpView, setMcpView] = useState<any | null>(null);
+  const [mcpViewLoading, setMcpViewLoading] = useState(false);
+  const [mcpLocal, setMcpLocal] = useState<McpServerRow | null>(null);
+  const [skillView, setSkillView] = useState<{
+    item: any;
+    body: string;
+    loading: boolean;
+    error: string;
+    installed?: boolean;
+  } | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tokenDraft, setTokenDraft] = useState("");
@@ -200,6 +278,14 @@ export function Plugins() {
 
   const enabledSkills = useMemo(() => skills.filter((s) => s.enabled === 1).length, [skills]);
   const enabledServers = useMemo(() => servers.filter((s) => s.enabled === 1).length, [servers]);
+
+  const visibleSkills = useMemo(
+    () =>
+      [...skillResults].sort(
+        (a, b) => Number(b?.installs ?? 0) - Number(a?.installs ?? 0),
+      ),
+    [skillResults],
+  );
 
   const refreshAll = async () => {
     const [sk, sv] = await Promise.all([api.skillList(), api.mcpServerList()]);
@@ -219,6 +305,15 @@ export function Plugins() {
     setTokenDraft(settings.plugins_github_token ?? "");
   }, [settingsOpen, settings.plugins_github_token]);
 
+  useEffect(() => {
+    if (tab !== "skills" || pane !== "market") return;
+    if (skillCategoryOptions.length > 0) return;
+    api
+      .skillCategories()
+      .then((rows) => setSkillCategoryOptions(Array.isArray(rows) ? rows : []))
+      .catch(() => undefined);
+  }, [tab, pane, skillCategoryOptions.length]);
+
   const searchMcp = async (q: string, cursor: string | null = null) => {
     setMcpLoading(true);
     setError("");
@@ -228,6 +323,11 @@ export function Plugins() {
       setMcpCursor(res.nextCursor);
       setMcpInput(q);
       setMcpSearched(true);
+      if (!cursor && res.source === "registry") {
+        toast("MCP 目录服务暂不可用，已切换到官方 Registry（英文说明可点「翻译中文」）", "info");
+      } else if (!cursor && res.warming) {
+        toast("正在后台同步全部 MCP 目录（约 1 分钟），稍后再次搜索可看到更多", "info");
+      }
     } catch (e) {
       setError(msg(e));
     } finally {
@@ -235,21 +335,111 @@ export function Plugins() {
     }
   };
 
-  const searchSkills = async (q: string, offset = 0) => {
+  const searchSkills = async (q: string, offset = 0, category = skillCategory) => {
     setSkillLoading(true);
     setError("");
     try {
-      const res = await api.marketSkillSearch(q, 24, offset);
+      const res = await api.marketSkillSearch(q, 24, offset, category);
       setSkillResults((prev) => (offset > 0 ? [...prev, ...res.items] : res.items));
+      setSkillCategory(category);
       setSkillTotal(Number(res.total ?? 0));
       setSkillOffset(offset + res.items.length);
       setSkillInput(q);
       setSkillSearched(true);
+      if (res.warning) toast(res.warning, "info");
     } catch (e) {
       setError(msg(e));
     } finally {
       setSkillLoading(false);
     }
+  };
+
+  const hasChinese = (text: string) => /[\u4e00-\u9fa5]/.test(text);
+
+  const cacheKeyFor = (text: string) => {
+    let h = 0;
+    for (let i = 0; i < text.length; i += 1) h = (h * 31 + text.charCodeAt(i)) | 0;
+    return `pw.tr.${h}`;
+  };
+
+  const translateText = async (text: string) => {
+    const cacheKey = cacheKeyFor(text);
+    try {
+      const cached = localStorage.getItem(cacheKey);
+      if (cached) return cached;
+    } catch {
+      /* ignore */
+    }
+    const { current } = resolveAiModel(settings);
+    if (!current || !current.base || !current.model || !current.key) {
+      throw new Error("请先在设置中配置可用模型后再翻译");
+    }
+    const base = current.base.trim().replace(/\/+$/, "");
+    const body = JSON.stringify({
+      model: current.model,
+      temperature: 0.2,
+      stream: false,
+      messages: [
+        {
+          role: "system",
+          content:
+            "你是翻译助手。把用户提供的英文说明翻译成简洁准确的中文，只输出译文，不要解释或加前缀。",
+        },
+        { role: "user", content: text },
+      ],
+    });
+    let content = "";
+    try {
+      const res = await fetch(`${base}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${current.key}`,
+        },
+        body,
+      });
+      const data = await res.json().catch(() => null);
+      content = String(data?.choices?.[0]?.message?.content ?? "").trim();
+    } catch {
+      const proxied = await api.llmChat(`${base}/chat/completions`, current.key, body);
+      if (!proxied.ok) throw new Error(`翻译失败（${proxied.status}）`);
+      const data = JSON.parse(proxied.body || "{}");
+      content = String(data?.choices?.[0]?.message?.content ?? "").trim();
+    }
+    if (!content) throw new Error("翻译结果为空");
+    try {
+      localStorage.setItem(cacheKey, content);
+    } catch {
+      /* ignore */
+    }
+    return content;
+  };
+
+  const translateItem = async (key: string, text: string) => {
+    if (!text.trim()) return;
+    setTranslating((prev) => ({ ...prev, [key]: true }));
+    try {
+      const zh = await translateText(text);
+      setTranslated((prev) => ({ ...prev, [key]: zh }));
+    } catch (e) {
+      toast(msg(e), "error");
+    } finally {
+      setTranslating((prev) => ({ ...prev, [key]: false }));
+    }
+  };
+
+  const mcpCardKey = (item: any) => String(item?.id ?? item?.name ?? "");
+
+  const mcpDescription = (item: any) => {
+    const key = mcpCardKey(item);
+    return translated[key] || String(item?.description ?? "");
+  };
+
+  const skillCardKey = (item: any) => String(item?.marketId ?? item?.id ?? item?.slug ?? "");
+
+  const skillDescription = (item: any) => {
+    const key = skillCardKey(item);
+    return translated[key] || String(item?.description ?? "");
   };
 
   useEffect(() => {
@@ -283,6 +473,8 @@ export function Plugins() {
         headers: parsePairs(editor.headersText),
         enabled,
         auto_approve: editor.auto_approve,
+        description: editor.description ?? "",
+        logoUrl: editor.logoUrl ?? "",
       });
       if (editor.connectAfter) {
         try {
@@ -297,6 +489,88 @@ export function Plugins() {
       toast(msg(e), "error");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openMcpView = async (item: any) => {
+    setMcpView({ ...item });
+    const id = String(item?.id ?? "");
+    const hasConfig = Array.isArray(item?.serverConfig) && item.serverConfig.length > 0;
+    if (!id || item?.source !== "modelscope" || hasConfig) return;
+    setMcpViewLoading(true);
+    try {
+      const detail = await api.mcpMarketDetail(id);
+      setMcpView((prev: any) => ({ ...(prev ?? {}), ...detail }));
+    } catch {
+      /* 保留列表里的基础信息 */
+    } finally {
+      setMcpViewLoading(false);
+    }
+  };
+
+  const openSkillView = async (item: any) => {
+    const id = String(item?.marketId ?? item?.id ?? "");
+    if (!id || item?.source !== "modelscope") {
+      setSkillView({ item, body: "", loading: false, error: "" });
+      return;
+    }
+    setSkillView({ item, body: "", loading: true, error: "" });
+    try {
+      const res = await api.skillMarketPreview(id);
+      setSkillView({
+        item: { ...item, logoUrl: res?.logoUrl || item?.logoUrl || "" },
+        body: String(res?.readme ?? ""),
+        loading: false,
+        error: "",
+      });
+    } catch (e) {
+      setSkillView({ item, body: "", loading: false, error: msg(e) });
+    }
+  };
+
+  const openInstalledSkillView = async (s: SkillRow) => {
+    setSkillView({
+      item: {
+        name: s.name,
+        description: s.description,
+        author: s.source === "local" ? "本地" : s.source === "github" ? "GitHub" : "已安装",
+        logoUrl: s.icon ?? "",
+        installs: 0,
+        category: "",
+        sourceUrl: "",
+        source: s.source,
+      },
+      body: "",
+      loading: true,
+      error: "",
+      installed: true,
+    });
+    try {
+      const detail: any = await api.skillGet(s.id, false);
+      setSkillView((prev) =>
+        prev ? { ...prev, body: String(detail?.body ?? ""), loading: false } : prev,
+      );
+    } catch (e) {
+      setSkillView((prev) =>
+        prev ? { ...prev, loading: false, error: msg(e) } : prev,
+      );
+    }
+  };
+
+  const addMcpFromMarket = async (item: any) => {
+    const id = String(item?.id ?? "");
+    const hasConfig =
+      Array.isArray(item?.serverConfig) && item.serverConfig.length > 0;
+    if (hasConfig || item?.source !== "modelscope" || !id) {
+      setEditor(draftFromMarket(item));
+      return;
+    }
+    try {
+      const detail = await api.mcpMarketDetail(id);
+      setEditor(draftFromMarket({ ...item, ...detail }));
+    } catch (e) {
+      toast(`获取服务配置失败，可手动填写：${msg(e)}`, "error");
+      setEditor(draftFromMarket(item));
     }
   };
 
@@ -413,19 +687,31 @@ export function Plugins() {
   };
 
   const installSkill = async (item: any) => {
-    const sourceUrl = String(item?.sourceUrl ?? "");
-    if (!sourceUrl.includes("github.com")) {
-      toast("暂只支持 GitHub 来源的技能", "error");
-      return;
-    }
-    setInstalling(String(item?.slug ?? item?.id ?? ""));
+    const key = String(item?.slug ?? item?.id ?? "");
+    setInstalling(key);
     try {
-      const res = await api.skillInstallGithub({
-        sourceUrl,
-        slug: String(item?.slug ?? ""),
-        name: String(item?.name ?? ""),
-        description: String(item?.description ?? ""),
-      });
+      let res: any;
+      if (item?.source === "modelscope") {
+        res = await api.skillInstallModelscope({
+          id: String(item?.marketId ?? item?.id ?? ""),
+          slug: String(item?.slug ?? ""),
+          name: String(item?.name ?? ""),
+          description: String(item?.description ?? ""),
+          logoUrl: String(item?.logoUrl ?? ""),
+        });
+      } else {
+        const sourceUrl = String(item?.sourceUrl ?? "");
+        if (!sourceUrl.includes("github.com")) {
+          toast("暂不支持该来源的技能", "error");
+          return;
+        }
+        res = await api.skillInstallGithub({
+          sourceUrl,
+          slug: String(item?.slug ?? ""),
+          name: String(item?.name ?? ""),
+          description: String(item?.description ?? ""),
+        });
+      }
       toast(`已安装「${res.name}」`, "success");
       await refreshAll();
       setPane("installed");
@@ -488,6 +774,12 @@ export function Plugins() {
     : "";
 
   const mcpTransports = (item: any) => {
+    const cfg = Array.isArray(item?.serverConfig) ? item.serverConfig[0] : null;
+    if (cfg) {
+      const t = String(cfg.transport ?? "");
+      if (t.includes("http")) return "HTTP";
+      if (t) return t === "stdio" ? "stdio" : t.toUpperCase();
+    }
     const out: string[] = [];
     if (Array.isArray(item?.remotes) && item.remotes.length) out.push("HTTP");
     if (Array.isArray(item?.packages) && item.packages.length) out.push("stdio");
@@ -506,23 +798,43 @@ export function Plugins() {
     return (
       <div className="plugin-grid">
         {skills.map((s) => (
-          <div className="plugin-card card" key={s.id}>
+          <div
+            className="plugin-card card"
+            key={s.id}
+            onClick={() => openInstalledSkillView(s)}
+          >
             <div className="plugin-card-head">
               <div className="plugin-title">
+                {s.icon && (
+                  <img
+                    src={fileUrl(s.icon)}
+                    alt=""
+                    style={{
+                      width: 30,
+                      height: 30,
+                      borderRadius: 6,
+                      objectFit: "cover",
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
                 <span>{s.name}</span>
-                <span className="badge">{s.source === "local" ? "本地" : "GitHub"}</span>
+                {s.source === "local" ? (
+                  <span className="badge">本地</span>
+                ) : s.source === "github" || s.source === "market" ? (
+                  <span className="badge">GitHub</span>
+                ) : null}
               </div>
-              <Switch on={s.enabled === 1} onChange={(v) => toggleSkill(s, v)} />
+              <span onClick={(e) => e.stopPropagation()}>
+                <Switch on={s.enabled === 1} onChange={(v) => toggleSkill(s, v)} />
+              </span>
             </div>
             <div className="plugin-desc">{s.description || "（无描述）"}</div>
             <div className="plugin-meta">
               <span>{s.file_count} 个文件</span>
               <span>{s.slug}</span>
             </div>
-            <div className="plugin-actions">
-              <button className="btn sm" onClick={() => openSkill(s)}>
-                查看
-              </button>
+            <div className="plugin-actions" onClick={(e) => e.stopPropagation()}>
               <button className="btn sm danger" onClick={() => setDelSkill(s)}>
                 <Trash2 size={12} />
                 删除
@@ -546,20 +858,40 @@ export function Plugins() {
     return (
       <div className="plugin-grid">
         {servers.map((s) => (
-          <div className="plugin-card card" key={s.id}>
+          <div
+            className="plugin-card card"
+            key={s.id}
+            onClick={() => setMcpLocal(s)}
+          >
             <div className="plugin-card-head">
               <div className="plugin-title">
                 <span className={`plugin-status ${s.status}`} title={s.error ?? s.status} />
+                {s.icon && (
+                  <img
+                    src={fileUrl(s.icon)}
+                    alt=""
+                    style={{
+                      width: 30,
+                      height: 30,
+                      borderRadius: 6,
+                      objectFit: "cover",
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
                 <span>{s.name}</span>
                 <span className="badge">{s.transport === "stdio" ? "stdio" : "HTTP"}</span>
                 {s.auto_approve === 1 && <span className="badge accent">自动放行</span>}
               </div>
-              <Switch on={s.enabled === 1} onChange={(v) => toggleServer(s, v)} />
+              <span onClick={(e) => e.stopPropagation()}>
+                <Switch on={s.enabled === 1} onChange={(v) => toggleServer(s, v)} />
+              </span>
             </div>
             <div className="plugin-desc">
-              {s.transport === "stdio"
-                ? `${s.command} ${(s.args ?? []).join(" ")}`
-                : s.url}
+              {s.description ||
+                (s.transport === "stdio"
+                  ? `${s.command} ${(s.args ?? []).join(" ")}`
+                  : s.url)}
             </div>
             <div className="plugin-meta">
               <span>{(s.tools ?? []).length} 个工具</span>
@@ -568,7 +900,7 @@ export function Plugins() {
               </span>
             </div>
             {s.error && <div className="plugin-error">{s.error}</div>}
-            <div className="plugin-actions">
+            <div className="plugin-actions" onClick={(e) => e.stopPropagation()}>
               {s.status === "ready" ? (
                 <button className="btn sm" onClick={() => disconnectServer(s)}>
                   断开
@@ -637,37 +969,89 @@ export function Plugins() {
         </button>
       </div>
 
-      {mcpLoading && mcpResults.length === 0 && <div className="empty">正在搜索…</div>}
+      {mcpLoading && mcpResults.length === 0 && (
+        <div className="empty">正在加载 MCP 目录（首次同步约需十几秒）…</div>
+      )}
       {!mcpLoading && mcpSearched && mcpResults.length === 0 && (
         <div className="empty">没有找到相关 MCP 服务</div>
       )}
       <div className="plugin-grid">
-        {mcpResults.map((item, i) => (
-          <div className="plugin-card card" key={`${item?.name ?? i}-${item?.version ?? i}`}>
-            <div className="plugin-title">
-              <span>{item?.title || item?.name}</span>
-            </div>
-            <div className="plugin-meta">
-              <span className="badge">{mcpTransports(item)}</span>
-              <span>{item?.version || ""}</span>
-            </div>
-            <div className="plugin-desc">{item?.description || "（无描述）"}</div>
-            <div className="plugin-actions">
-              <button className="btn sm primary" onClick={() => setEditor(draftFromMarket(item))}>
-                添加
-              </button>
-              {item?.repository?.url && (
+        {mcpResults.map((item, i) => {
+          const key = mcpCardKey(item) || String(i);
+          const desc = mcpDescription(item);
+          const needT = Boolean(desc) && !hasChinese(desc);
+          return (
+            <div
+              className="plugin-card card"
+              key={`${key}-${i}`}
+              style={{ cursor: "pointer" }}
+              onClick={() => openMcpView(item)}
+            >
+              <div className="plugin-title">
+                {item?.logoUrl && (
+                  <img
+                    src={String(item.logoUrl)}
+                    alt=""
+                    style={{
+                      width: 30,
+                      height: 30,
+                      borderRadius: 6,
+                      objectFit: "cover",
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
+                <span>{item?.title || item?.name}</span>
+                {item?.source !== "modelscope" && <span className="badge">官方</span>}
+              </div>
+              <div className="plugin-meta">
+                <span className="badge">{mcpTransports(item)}</span>
+                {item?.version && <span>{item.version}</span>}
+                {Number(item?.downloads ?? 0) > 0 ? (
+                  <span>下载量 {fmtCount(item.downloads)}</span>
+                ) : (
+                  Number(item?.views ?? 0) > 0 && <span>热度 {fmtCount(item.views)}</span>
+                )}
+              </div>
+              <div className="plugin-desc">{desc || "（无描述）"}</div>
+              <div className="plugin-actions">
                 <button
-                  className="btn sm ghost"
-                  onClick={() => openExternal(item.repository.url)}
+                  className="btn sm primary"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    addMcpFromMarket(item);
+                  }}
                 >
-                  <ExternalLink size={12} />
-                  仓库
+                  添加
                 </button>
-              )}
+                {needT && (
+                  <button
+                    className="btn sm ghost"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      translateItem(key, desc);
+                    }}
+                    disabled={translating[key]}
+                  >
+                    {translating[key] ? "翻译中…" : "翻译中文"}
+                  </button>
+                )}
+                {item?.repository?.url && (
+                  <button
+                    className="btn sm ghost"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openExternal(item.repository.url);
+                    }}
+                  >
+                    <ExternalLink size={12} />
+                    仓库
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
       {mcpCursor && (
         <div className="plugins-more">
@@ -702,50 +1086,103 @@ export function Plugins() {
           <RefreshCw size={13} className={skillLoading ? "tool-spin" : ""} />
           搜索
         </button>
-        <button className="btn sm" onClick={() => importLocal("folder")}>
-          <FolderPlus size={13} />
-          导入文件夹
-        </button>
-        <button className="btn sm" onClick={() => importLocal("file")}>
-          <FilePlus2 size={13} />
-          导入 SKILL.md
-        </button>
-        <button className="btn sm" onClick={() => setManualOpen(true)}>
-          <ExternalLink size={13} />
-          从 GitHub 安装
-        </button>
       </div>
 
+      {skillCategoryOptions.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, margin: "10px 0" }}>
+          <button
+            className={`btn sm ${skillCategory === "" ? "primary" : ""}`}
+            onClick={() => searchSkills(skillInput, 0, "")}
+          >
+            全部
+          </button>
+          {skillCategoryOptions.map((c) => (
+            <button
+              key={c.id}
+              className={`btn sm ${skillCategory === c.id ? "primary" : ""}`}
+              onClick={() => searchSkills(skillInput, 0, c.id)}
+            >
+              {c.name}
+            </button>
+          ))}
+        </div>
+      )}
+
       {skillLoading && skillResults.length === 0 && <div className="empty">正在搜索…</div>}
-      {!skillLoading && skillSearched && skillResults.length === 0 && (
+      {!skillLoading && skillSearched && visibleSkills.length === 0 && (
         <div className="empty">没有找到相关技能</div>
       )}
       <div className="plugin-grid">
-        {skillResults.map((item, i) => {
+        {visibleSkills.map((item, i) => {
           const key = String(item?.id ?? item?.slug ?? i);
+          const installingKey = String(item?.slug ?? item?.id ?? "");
+          const desc = skillDescription(item);
+          const needT = Boolean(desc) && !hasChinese(desc);
           return (
-            <div className="plugin-card card" key={key}>
+            <div
+              className="plugin-card card"
+              key={key}
+              style={{ cursor: "pointer" }}
+              onClick={() => openSkillView(item)}
+            >
               <div className="plugin-title">
+                {item?.logoUrl && (
+                  <img
+                    src={String(item.logoUrl)}
+                    alt=""
+                    style={{
+                      width: 30,
+                      height: 30,
+                      borderRadius: 6,
+                      objectFit: "cover",
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
                 <span>{item?.name || item?.slug}</span>
+                {item?.source !== "modelscope" && <span className="badge">GitHub</span>}
               </div>
               <div className="plugin-meta">
                 <span className="badge">{item?.author || "社区"}</span>
                 {item?.category && <span>{item.category}</span>}
-                {Number(item?.installs ?? 0) > 0 && <span>{item.installs} 次安装</span>}
+                {Number(item?.installs ?? 0) > 0 && (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                    <Download size={12} />
+                    {fmtCount(item.installs)}
+                  </span>
+                )}
               </div>
-              <div className="plugin-desc">{item?.description || "（无描述）"}</div>
+              <div className="plugin-desc">{desc || "（无描述）"}</div>
               <div className="plugin-actions">
                 <button
                   className="btn sm primary"
-                  onClick={() => installSkill(item)}
-                  disabled={installing === String(item?.slug ?? item?.id ?? "")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    installSkill(item);
+                  }}
+                  disabled={installing === installingKey}
                 >
-                  {installing === String(item?.slug ?? item?.id ?? "") ? "安装中…" : "安装"}
+                  {installing === installingKey ? "安装中…" : "安装"}
                 </button>
+                {needT && (
+                  <button
+                    className="btn sm ghost"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      translateItem(skillCardKey(item), desc);
+                    }}
+                    disabled={translating[skillCardKey(item)]}
+                  >
+                    {translating[skillCardKey(item)] ? "翻译中…" : "翻译中文"}
+                  </button>
+                )}
                 {item?.sourceUrl && (
                   <button
                     className="btn sm ghost"
-                    onClick={() => openExternal(item.sourceUrl)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openExternal(item.sourceUrl);
+                    }}
                   >
                     <ExternalLink size={12} />
                     来源
@@ -775,13 +1212,7 @@ export function Plugins() {
       <div className="page-head">
         <div>
           <h1>插件</h1>
-          <p>为助手扩展技能与 MCP 工具；默认在调用前询问，桌宠中危险操作会被拒绝</p>
         </div>
-        <div className="spacer" />
-        <button className="btn sm" onClick={() => setSettingsOpen(true)}>
-          <Settings2 size={13} />
-          市场设置
-        </button>
       </div>
 
       <div className="plugins-toolbar">
@@ -819,10 +1250,6 @@ export function Plugins() {
       </div>
 
       <div className="page-body">
-        <div className="notice">
-          第三方 MCP 服务与技能由社区提供，安装前请确认来源可信；MCP 工具默认每次调用前询问。
-        </div>
-
         {error && (
           <div className="notice danger">
             <span>{error}</span>
@@ -971,90 +1398,189 @@ export function Plugins() {
         </Modal>
       )}
 
-      {settingsOpen && (
+      {mcpView && (
         <Modal
-          title="市场设置"
-          sub="可选：GitHub Token 用于提高技能安装时的接口限额"
-          onClose={() => setSettingsOpen(false)}
+          title={mcpView.title || mcpView.name || "服务详情"}
+          sub={mcpView.description || ""}
+          onClose={() => setMcpView(null)}
+          wide
           footer={
             <>
-              <button className="btn" onClick={() => setSettingsOpen(false)}>
-                取消
+              <button className="btn" onClick={() => setMcpView(null)}>
+                关闭
               </button>
-              <button className="btn primary" onClick={saveToken}>
-                保存
+              {mcpView.sourceUrl && (
+                <button className="btn" onClick={() => openExternal(mcpView.sourceUrl)}>
+                  打开来源
+                </button>
+              )}
+              <button
+                className="btn primary"
+                onClick={() => {
+                  const item = mcpView;
+                  setMcpView(null);
+                  addMcpFromMarket(item);
+                }}
+              >
+                添加
               </button>
             </>
           }
         >
-          <div className="field">
-            <label>GitHub Token</label>
-            <input
-              className="input"
-              type="password"
-              value={tokenDraft}
-              onChange={(e) => setTokenDraft(e.target.value)}
-              placeholder="ghp_...（可留空）"
-            />
-            <div className="tiny muted" style={{ marginTop: 6 }}>
-              仅保存在本机数据库；未填写时使用匿名接口（每小时 60 次）。
-            </div>
+          <div className="plugin-meta">
+            {mcpView.logoUrl && (
+              <img
+                src={String(mcpView.logoUrl)}
+                alt=""
+                style={{ width: 34, height: 34, borderRadius: 8, objectFit: "cover" }}
+              />
+            )}
+            <span className="badge">{mcpTransports(mcpView)}</span>
+            {mcpView.downloads && Number(mcpView.downloads) > 0 ? (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                <Download size={12} />
+                {fmtCount(mcpView.downloads)}
+              </span>
+            ) : Number(mcpView.views ?? 0) > 0 ? (
+              <span>热度 {fmtCount(mcpView.views)}</span>
+            ) : null}
+            {mcpView.author && <span>{mcpView.author}</span>}
+            {(Array.isArray(mcpView.categories) ? mcpView.categories : [])
+              .slice(0, 4)
+              .map((c: string) => (
+                <span key={c} className="badge">
+                  {c}
+                </span>
+              ))}
           </div>
+          {mcpViewLoading ? (
+            <div className="empty">正在加载详情…</div>
+          ) : mcpView.readme ? (
+            <div className="plugin-skill-body">
+              <Markdown body={String(mcpView.readme)} />
+            </div>
+          ) : (
+            <div className="empty">暂无更多说明，添加后可查看工具列表</div>
+          )}
         </Modal>
       )}
 
-      {manualOpen && (
+      {mcpLocal && (
         <Modal
-          title="从 GitHub 安装技能"
-          sub="适用于市场条目安装失败，或仓库中同时包含多个 SKILL.md 的情况"
-          onClose={() => setManualOpen(false)}
+          title={mcpLocal.name}
+          sub={mcpLocal.description || ""}
+          onClose={() => setMcpLocal(null)}
+          wide
+          footer={
+            <button className="btn" onClick={() => setMcpLocal(null)}>
+              关闭
+            </button>
+          }
+        >
+          <div className="plugin-meta">
+            {mcpLocal.icon && (
+              <img
+                src={fileUrl(mcpLocal.icon)}
+                alt=""
+                style={{ width: 34, height: 34, borderRadius: 8, objectFit: "cover" }}
+              />
+            )}
+            <span className="badge">
+              {mcpLocal.transport === "stdio" ? "stdio" : "HTTP"}
+            </span>
+            <span
+              className={`badge ${
+                mcpLocal.status === "ready"
+                  ? "ok"
+                  : mcpLocal.status === "error"
+                    ? "p0"
+                    : ""
+              }`}
+            >
+              {STATUS_LABEL[mcpLocal.status] ?? mcpLocal.status}
+            </span>
+            <span>{(mcpLocal.tools ?? []).length} 个工具</span>
+          </div>
+          <div className="plugin-desc" style={{ whiteSpace: "pre-wrap", marginTop: 10 }}>
+            {mcpLocal.transport === "stdio"
+              ? `${mcpLocal.command} ${(mcpLocal.args ?? []).join(" ")}`.trim()
+              : mcpLocal.url}
+          </div>
+          {(mcpLocal.tools ?? []).length > 0 && (
+            <div className="plugin-tool-list">
+              {(mcpLocal.tools ?? []).map((t) => (
+                <div key={t.name} className="plugin-tool-item">
+                  <span className="plugin-tool-name">{t.name}</span>
+                  <span className="plugin-tool-desc">{t.description || ""}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {skillView && (
+        <Modal
+          title={skillView.item?.name || skillView.item?.slug || "技能详情"}
+          sub={skillView.item?.description || ""}
+          onClose={() => setSkillView(null)}
+          wide
           footer={
             <>
-              <button className="btn" onClick={() => setManualOpen(false)}>
-                取消
+              <button className="btn" onClick={() => setSkillView(null)}>
+                关闭
               </button>
-              <button className="btn primary" onClick={installManual} disabled={manualBusy}>
-                {manualBusy ? "安装中…" : "安装"}
-              </button>
+              {skillView.item?.sourceUrl && (
+                <button
+                  className="btn"
+                  onClick={() => openExternal(skillView.item?.sourceUrl)}
+                >
+                  打开来源
+                </button>
+              )}
+              {!skillView.installed && (
+                <button
+                  className="btn primary"
+                  onClick={() => {
+                    const item = skillView.item;
+                    setSkillView(null);
+                    installSkill(item);
+                  }}
+                >
+                  安装
+                </button>
+              )}
             </>
           }
         >
-          <div className="field">
-            <label>GitHub 地址</label>
-            <input
-              className="input"
-              value={manualUrl}
-              onChange={(e) => setManualUrl(e.target.value)}
-              placeholder="https://github.com/owner/repo 或 .../tree/main/skills/xxx"
-            />
+          <div className="plugin-meta">
+            {skillView.item?.logoUrl && (
+              <img
+                src={fileUrl(skillView.item.logoUrl)}
+                alt=""
+                style={{ width: 34, height: 34, borderRadius: 8, objectFit: "cover" }}
+              />
+            )}
+            <span className="badge">{skillView.item?.author || "社区"}</span>
+            {skillView.item?.category && <span>{skillView.item.category}</span>}
+            {Number(skillView.item?.installs ?? 0) > 0 && (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+                <Download size={12} />
+                {fmtCount(skillView.item.installs)}
+              </span>
+            )}
           </div>
-          <div className="field">
-            <label>子路径（可选）</label>
-            <input
-              className="input"
-              value={manualPath}
-              onChange={(e) => setManualPath(e.target.value)}
-              placeholder="skills/my-skill"
-            />
-          </div>
-          <div className="field">
-            <label>展示名称（可选）</label>
-            <input
-              className="input"
-              value={manualName}
-              onChange={(e) => setManualName(e.target.value)}
-              placeholder="默认读取 SKILL.md 的 name"
-            />
-          </div>
-          <div className="field">
-            <label>描述（可选）</label>
-            <input
-              className="input"
-              value={manualDesc}
-              onChange={(e) => setManualDesc(e.target.value)}
-              placeholder="默认读取 SKILL.md 的 description"
-            />
-          </div>
+          {skillView.loading ? (
+            <div className="empty">正在获取 SKILL.md…</div>
+          ) : skillView.error ? (
+            <div className="notice danger">{skillView.error}</div>
+          ) : skillView.body ? (
+            <div className="plugin-skill-body">
+              <Markdown body={skillView.body} />
+            </div>
+          ) : (
+            <div className="empty">暂无预览内容</div>
+          )}
         </Modal>
       )}
 

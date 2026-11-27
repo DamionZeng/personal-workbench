@@ -42,6 +42,8 @@ const SUGGESTIONS = [
   "列出最近的文件，并告诉我哪些已失效",
 ];
 
+const ROBO_SESSION_TITLE = "robo";
+
 const ROBO_SUGGESTIONS = [
   "帮我安排一下今天剩下的时间",
   "整理刚才在桌宠里说的话，写成备忘",
@@ -306,6 +308,20 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storedSessionId, loadingSessions, sessions]);
 
+  // 回退后把上一轮输入放回输入框（仅填充，不自动发送）
+  useEffect(() => {
+    try {
+      const draft = sessionStorage.getItem("pw:resume-input");
+      if (draft) {
+        sessionStorage.removeItem("pw:resume-input");
+        setInput(draft);
+        window.setTimeout(() => inputRef.current?.focus(), 60);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   useEffect(() => {
     const el = listRef.current;
     if (el && pinnedRef.current) el.scrollTop = el.scrollHeight;
@@ -454,14 +470,26 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
         setApproval(null);
         cur.resolve(false);
       }
-      toast("已请求停止", "info");
+      toast("已停止", "info");
+      return;
+    }
+    if (!sessionId || !runningIds.has(sessionId)) return;
+    // 只有 robo 会话可能在桌宠窗口里执行
+    const title = sessions.find((s) => s.id === sessionId)?.title ?? "";
+    if (title !== ROBO_SESSION_TITLE) {
+      runningSessions.end(sessionId);
+      toast("已停止", "info");
       return;
     }
     // 桌宠窗口执行：通知它中断
-    if (sessionId && runningIds.has(sessionId)) {
-      emit("pet-stop", { sessionId }).catch(() => undefined);
-      toast("已请求桌宠中断", "info");
-    }
+    emit("pet-stop", { sessionId }).catch(() => undefined);
+    toast("正在停止桌宠任务…", "info");
+    // 兜底：桌宠未在短时间内响应时，清掉本地执行状态，避免按钮点了没反应
+    window.setTimeout(() => {
+      if (runningSessions.get().has(sessionId)) {
+        runningSessions.end(sessionId);
+      }
+    }, 3000);
   };
 
   const startVoice = async () => {
@@ -575,6 +603,14 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
     try {
       await api.agentTurnRollback(snapshot);
       toast("已回退到该消息之前", "success");
+      // 刷新页面以加载回退后的数据，同时记住当前界面、会话与待恢复的输入
+      try {
+        sessionStorage.setItem("pw:resume-view", "chat");
+        if (sessionId) sessionStorage.setItem("pw:resume-session", sessionId);
+        sessionStorage.setItem("pw:resume-input", target.content);
+      } catch {
+        /* ignore */
+      }
       window.setTimeout(() => window.location.reload(), 300);
     } catch (e) {
       toast(`回退失败：${e instanceof Error ? e.message : String(e)}`, "error");
@@ -702,7 +738,6 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
         <div className="page-head">
         <div>
           <h1>助手</h1>
-          <p>能读写工作台、也能操作电脑的协作助手</p>
         </div>
         <div className="spacer" />
         {sessionRunning && (

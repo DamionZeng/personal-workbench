@@ -303,7 +303,6 @@ export function SettingsPage() {
       <div className="page-head" style={{ maxWidth: 760, width: "100%", margin: "0 auto 18px" }}>
         <div>
           <h1>设置</h1>
-          <p>安全 · 通知 · 启动 · 数据</p>
         </div>
       </div>
 

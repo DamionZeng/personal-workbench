@@ -1,4 +1,4 @@
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, Timelike};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
 
 pub fn now() -> String {
     Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
@@ -83,21 +83,6 @@ pub fn fmt_dt(dt: NaiveDateTime) -> String {
     dt.format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
-pub fn now_dt() -> NaiveDateTime {
-    let n = Local::now().naive_local();
-    n.with_second(0).unwrap_or(n).with_nanosecond(0).unwrap_or(n)
-}
-
 pub fn add_minutes(dt: NaiveDateTime, minutes: i64) -> NaiveDateTime {
     dt + Duration::minutes(minutes)
-}
-
-pub fn add_days(dt: NaiveDateTime, days: i64) -> NaiveDateTime {
-    dt + Duration::days(days)
-}
-
-pub fn minutes_between(a: &str, b: &str) -> Option<i64> {
-    let da = NaiveDateTime::parse_from_str(a, "%Y-%m-%dT%H:%M:%S").ok()?;
-    let db = NaiveDateTime::parse_from_str(b, "%Y-%m-%dT%H:%M:%S").ok()?;
-    Some((db - da).num_minutes())
 }

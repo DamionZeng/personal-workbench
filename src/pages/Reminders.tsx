@@ -67,7 +67,6 @@ export function Reminders() {
       <div className="page-head">
         <div>
           <h1>提醒中心</h1>
-          <p>{unread > 0 ? `${unread} 条未读提醒` : "没有未读提醒"}</p>
         </div>
         <div className="spacer" />
         <button

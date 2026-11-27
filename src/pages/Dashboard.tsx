@@ -702,7 +702,6 @@ export function Dashboard({ unread = 0 }: { unread?: number }) {
       <div className="page-head">
         <div>
           <h1>{greeting}，{profileName}</h1>
-          <p>{dateText}</p>
         </div>
         <div className="spacer" />
         <button className="icon-btn muted-btn" onClick={resetLayout} title="重置布局">

@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -108,6 +109,134 @@ pub fn get_text(url: &str, headers: &[(String, String)]) -> Result<String, Strin
         return Err(format!("请求失败（{}）{}", status, hint));
     }
     Ok(body)
+}
+
+/// 用系统 curl 下载二进制文件到本地路径
+pub fn download_file(
+    url: &str,
+    dest: &Path,
+    headers: &[(String, String)],
+    max_bytes: u64,
+) -> Result<(), String> {
+    check_url(url)?;
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-sS",
+        "-L",
+        "--compressed",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "180",
+        "--max-filesize",
+        &max_bytes.to_string(),
+        url.trim(),
+    ]);
+    if !headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+    {
+        cmd.arg("-H").arg("User-Agent: personal-workbench/1.0");
+    }
+    for (k, v) in headers {
+        if k.trim().is_empty() {
+            continue;
+        }
+        cmd.arg("-H").arg(format!("{}: {}", k.trim(), v));
+    }
+    // 尾部输出状态码，便于判断是否真的下载成功
+    cmd.arg("-o").arg(dest.as_os_str());
+    cmd.args(["-w", "%{http_code}"]);
+    hide_console(&mut cmd);
+    let out = cmd.output().map_err(|e| format!("无法启动 curl：{}", e))?;
+    let code = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<i32>()
+        .unwrap_or(0);
+    let ok = out.status.success() && (200..300).contains(&code);
+    if !ok {
+        let _ = std::fs::remove_file(dest);
+        if code == 0 && !out.status.success() {
+            return Err(curl_error(&out.stderr, out.status.code()));
+        }
+        if !out.status.success() {
+            return Err(format!(
+                "下载失败（HTTP {}，退出码 {:?}，可能超过大小限制）",
+                code,
+                out.status.code()
+            ));
+        }
+        return Err(format!("下载失败（HTTP {}）", code));
+    }
+    Ok(())
+}
+
+/// 用系统 curl 发起 PUT JSON 请求
+pub fn put_json(
+    url: &str,
+    headers: &[(String, String)],
+    body: &str,
+) -> Result<Value, String> {
+    check_url(url)?;
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-sS",
+        "-L",
+        "--compressed",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "60",
+        "-X",
+        "PUT",
+        url.trim(),
+        "-H",
+        "Content-Type: application/json",
+        "--data-binary",
+        "@-",
+        "-w",
+        "\n%{http_code}",
+    ]);
+    if !headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+    {
+        cmd.arg("-H").arg("User-Agent: personal-workbench/1.0");
+    }
+    for (k, v) in headers {
+        if k.trim().is_empty() {
+            continue;
+        }
+        cmd.arg("-H").arg(format!("{}: {}", k.trim(), v));
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console(&mut cmd);
+
+    let mut child = cmd.spawn().map_err(|e| format!("无法启动 curl：{}", e))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(body.as_bytes())
+            .map_err(|e| format!("写入请求失败：{}", e))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("请求失败：{}", e))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    if stdout.len() > MAX_BODY {
+        return Err("响应内容过大".to_string());
+    }
+    let (payload, code_text) = match stdout.rsplit_once('\n') {
+        Some((p, c)) => (p.to_string(), c),
+        None => (stdout.clone(), "0"),
+    };
+    let status = code_text.trim().parse::<i32>().unwrap_or(0);
+    if !(200..300).contains(&status) {
+        let hint: String = payload.chars().take(200).collect();
+        return Err(format!("请求失败（{}）{}", status, hint));
+    }
+    serde_json::from_str(&payload).map_err(|_| "接口返回了无法解析的内容".to_string())
 }
 
 /// POST JSON-RPC，返回 (状态码, 响应头原文, 响应体)

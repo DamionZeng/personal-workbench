@@ -75,7 +75,7 @@ fn run_ps(
     });
 
     let start = Instant::now();
-    let mut code = -1i32;
+    let code;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {

@@ -173,8 +173,10 @@ fn row_value(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "enabled": row.get::<_, i64>(8)?,
         "auto_approve": row.get::<_, i64>(9)?,
         "tools": serde_json::from_str::<Value>(&tools).unwrap_or(json!([])),
-        "created_at": row.get::<_, String>(11)?,
-        "updated_at": row.get::<_, String>(12)?,
+        "description": row.get::<_, String>(11)?,
+        "icon": row.get::<_, String>(12)?,
+        "created_at": row.get::<_, String>(13)?,
+        "updated_at": row.get::<_, String>(14)?,
     }))
 }
 
@@ -183,7 +185,7 @@ fn server_row(state: &AppState, id: &str) -> Result<Value, String> {
     let mut row = conn
         .query_row(
             "SELECT id, name, transport, command, args, env, url, headers, enabled,
-                auto_approve, tools, created_at, updated_at
+                auto_approve, tools, description, icon, created_at, updated_at
              FROM mcp_servers WHERE id = ?1",
             params![id],
             row_value,
@@ -613,7 +615,7 @@ pub fn mcp_server_list(state: State<'_, AppState>) -> Result<Value, String> {
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, transport, command, args, env, url, headers, enabled,
-                    auto_approve, tools, created_at, updated_at
+                    auto_approve, tools, description, icon, created_at, updated_at
                  FROM mcp_servers ORDER BY created_at ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -637,9 +639,38 @@ pub fn mcp_server_list(state: State<'_, AppState>) -> Result<Value, String> {
     Ok(json!(out))
 }
 
+/// 下载 MCP 图标到数据目录，返回本地路径
+fn save_mcp_icon(data_dir: &std::path::Path, id: &str, url: &str) -> Option<String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let ext = match url
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_lowercase()
+        .as_str()
+    {
+        "png" => "png",
+        "jpg" | "jpeg" => "jpg",
+        "webp" => "webp",
+        "gif" => "gif",
+        "svg" => "svg",
+        _ => "png",
+    };
+    let dir = data_dir.join("icons");
+    std::fs::create_dir_all(&dir).ok()?;
+    let dest = dir.join(format!("mcp-{}.{}", id, ext));
+    crate::api::net::download_file(url, &dest, &[], 5 * 1024 * 1024).ok()?;
+    Some(dest.to_string_lossy().to_string())
+}
+
 #[tauri::command(async)]
-pub fn mcp_save(state: State<'_, AppState>, config: Value) -> Result<Value, String> {
-    let name = config
+pub fn mcp_save(state: State<'_, AppState>, config: Value) -> Result<Value, String> {    let name = config
         .get("name")
         .and_then(|v| v.as_str())
         .unwrap_or("")
@@ -691,6 +722,19 @@ pub fn mcp_save(state: State<'_, AppState>, config: Value) -> Result<Value, Stri
         .get("auto_approve")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let description = config
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let logo_url = config
+        .get("logoUrl")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let icon = save_mcp_icon(&state.data_dir, &id, &logo_url).unwrap_or_default();
 
     state.mcp.remove(&id);
 
@@ -699,8 +743,8 @@ pub fn mcp_save(state: State<'_, AppState>, config: Value) -> Result<Value, Stri
         let now = util::now();
         conn.execute(
             "INSERT INTO mcp_servers(id, name, transport, command, args, env, url, headers,
-                enabled, auto_approve, tools, created_at, updated_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, '[]', ?11, ?11)
+                enabled, auto_approve, tools, description, icon, created_at, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, '[]', ?11, ?12, ?13, ?13)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 transport = excluded.transport,
@@ -712,6 +756,8 @@ pub fn mcp_save(state: State<'_, AppState>, config: Value) -> Result<Value, Stri
                 enabled = excluded.enabled,
                 auto_approve = excluded.auto_approve,
                 tools = '[]',
+                description = CASE WHEN excluded.description <> '' THEN excluded.description ELSE description END,
+                icon = CASE WHEN excluded.icon <> '' THEN excluded.icon ELSE icon END,
                 updated_at = excluded.updated_at",
             params![
                 id,
@@ -724,6 +770,8 @@ pub fn mcp_save(state: State<'_, AppState>, config: Value) -> Result<Value, Stri
                 headers.to_string(),
                 if enabled { 1 } else { 0 },
                 if auto_approve { 1 } else { 0 },
+                description,
+                icon,
                 now
             ],
         )
