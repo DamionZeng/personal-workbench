@@ -7,7 +7,7 @@ import "./styles.css";
 
 let label = "main";
 try {
-  if ((window as any).__TAURI_INTERNALS__) {
+  if ("__TAURI_INTERNALS__" in window) {
     label = getCurrentWindow().label;
   }
 } catch {

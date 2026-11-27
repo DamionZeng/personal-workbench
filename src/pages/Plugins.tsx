@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   Download,
   ExternalLink,
@@ -13,206 +11,31 @@ import {
 import { api } from "../api";
 import { resolveAiModel } from "../ai";
 import { useApp } from "../store";
-import type { McpServerRow, SkillRow } from "../types";
+import type {
+  MarketMcpItem,
+  MarketSkillItem,
+  McpServerRow,
+  SkillInstallResult,
+  SkillRow,
+} from "../types";
 import { invalidateExtensions } from "../agent/extensions";
 import { Confirm, Modal, Switch } from "../components/Common";
 import { Markdown } from "../components/Markdown";
-
-type Tab = "skills" | "mcp";
-type Pane = "installed" | "market";
-
-interface McpDraft {
-  id?: string;
-  name: string;
-  transport: "stdio" | "http";
-  command: string;
-  argsText: string;
-  envText: string;
-  url: string;
-  headersText: string;
-  auto_approve: boolean;
-  connectAfter: boolean;
-  description?: string;
-  logoUrl?: string;
-}
-
-function msg(e: unknown) {
-  return e instanceof Error ? e.message : String(e);
-}
-
-function fileUrl(raw: unknown) {
-  const target = String(raw ?? "");
-  if (!target) return "";
-  if (target.startsWith("http://") || target.startsWith("https://")) return target;
-  return convertFileSrc(target);
-}
-
-function openExternal(url: unknown) {
-  const target = String(url ?? "");
-  if (target.startsWith("http://") || target.startsWith("https://")) {
-    openUrl(target).catch(() => undefined);
-  }
-}
-
-function parsePairs(text: string) {
-  const out: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    const t = line.trim();
-    if (!t) continue;
-    const i = t.indexOf("=");
-    if (i <= 0) continue;
-    out[t.slice(0, i).trim()] = t.slice(i + 1).trim();
-  }
-  return out;
-}
-
-function pairsText(map: Record<string, string>) {
-  return Object.entries(map)
-    .map(([k, v]) => `${k}=${v}`)
-    .join("\n");
-}
-
-function argsText(args: string[]) {
-  return args.join("\n");
-}
-
-function fmtCount(raw: unknown) {
-  const n = Number(raw ?? 0);
-  if (!Number.isFinite(n) || n <= 0) return "0";
-  if (n >= 100000000) return `${(n / 100000000).toFixed(1)} 亿`;
-  if (n >= 10000) return `${(n / 10000).toFixed(1)} 万`;
-  return String(n);
-}
-
-function emptyDraft(): McpDraft {
-  return {
-    name: "",
-    transport: "stdio",
-    command: "",
-    argsText: "",
-    envText: "",
-    url: "",
-    headersText: "",
-    auto_approve: false,
-    connectAfter: true,
-    description: "",
-    logoUrl: "",
-  };
-}
-
-function draftFromServer(s: McpServerRow): McpDraft {
-  return {
-    id: s.id,
-    name: s.name,
-    transport: s.transport,
-    command: s.command,
-    argsText: argsText(s.args ?? []),
-    envText: pairsText(s.env ?? {}),
-    url: s.url,
-    headersText: pairsText(s.headers ?? {}),
-    auto_approve: s.auto_approve === 1,
-    connectAfter: s.status === "ready",
-    description: s.description ?? "",
-    logoUrl: "",
-  };
-}
-
-function draftFromMarket(item: any): McpDraft {
-  // 魔搭目录提供 server_config：stdio 给 command/args，托管服务给 url
-  const serverConfig: any[] = Array.isArray(item?.serverConfig) ? item.serverConfig : [];
-  const config = serverConfig[0] ?? null;
-  if (config) {
-    const entries =
-      config?.mcpServers && typeof config.mcpServers === "object"
-        ? Object.values(config.mcpServers)
-        : [];
-    const entry: any = entries[0] ?? null;
-    const params: any =
-      config?.parameters && typeof config.parameters === "object" ? config.parameters : {};
-    const envLines: string[] = [];
-    const headerLines: string[] = [];
-    for (const key of Object.keys(params)) {
-      const p = params[key];
-      const name = String(p?.name || key);
-      const line = `${name}=`;
-      if (p?.in === "header") headerLines.push(line);
-      else envLines.push(line);
-    }
-    const isStdio = Boolean(entry?.command);
-    return {
-      name: String(item?.title || item?.name || ""),
-      transport: isStdio ? "stdio" : "http",
-      command: isStdio ? String(entry?.command ?? "") : "",
-      argsText: isStdio
-        ? argsText((Array.isArray(entry?.args) ? entry.args : []).map(String))
-        : "",
-      envText: isStdio ? envLines.join("\n") : "",
-      url: isStdio ? "" : String(entry?.url ?? ""),
-      headersText: isStdio ? "" : headerLines.join("\n"),
-      auto_approve: false,
-      connectAfter: true,
-      description: String(item?.description ?? ""),
-      logoUrl: String(item?.logoUrl ?? ""),
-    };
-  }
-
-  const packages: any[] = Array.isArray(item?.packages) ? item.packages : [];
-  const remotes: any[] = Array.isArray(item?.remotes) ? item.remotes : [];
-  const remote = remotes[0] ?? null;
-  const pkg =
-    packages.find((p) => p?.runtimeHint) ??
-    packages.find((p) => p?.registryType === "npm") ??
-    packages[0] ??
-    null;
-
-  let command = "";
-  let args: string[] = [];
-  let envText = "";
-  if (pkg) {
-    const hint =
-      pkg.runtimeHint ||
-      (pkg.registryType === "npm"
-        ? "npx"
-        : pkg.registryType === "pypi"
-          ? "uvx"
-          : "docker");
-    command = hint;
-    const extra = (Array.isArray(pkg.runtimeArguments) ? pkg.runtimeArguments : [])
-      .map((x: any) => String(x?.value ?? ""))
-      .filter(Boolean);
-    if (hint === "npx") args = ["-y", String(pkg.identifier ?? ""), ...extra];
-    else if (hint === "uvx") args = [String(pkg.identifier ?? ""), ...extra];
-    else if (hint === "docker")
-      args = ["run", "-i", "--rm", String(pkg.identifier ?? ""), ...extra];
-    else args = [String(pkg.identifier ?? ""), ...extra];
-    args = args.filter((x) => x.trim().length > 0);
-    envText = (Array.isArray(pkg.environmentVariables) ? pkg.environmentVariables : [])
-      .map((e: any) => `${e?.name ?? ""}=${e?.default ?? ""}`)
-      .filter((x: string) => !x.startsWith("="))
-      .join("\n");
-  }
-
-  return {
-    name: String(item?.title || item?.name || ""),
-    transport: remote ? "http" : "stdio",
-    command,
-    argsText: argsText(args),
-    envText,
-    url: String(remote?.url ?? ""),
-    headersText: "",
-    auto_approve: false,
-    connectAfter: true,
-    description: String(item?.description ?? ""),
-    logoUrl: String(item?.logoUrl ?? ""),
-  };
-}
-
-const STATUS_LABEL: Record<string, string> = {
-  ready: "已连接",
-  connecting: "连接中",
-  error: "连接失败",
-  stopped: "未连接",
-};
+import { McpEditor } from "./plugins/McpEditor";
+import {
+  draftFromMarket,
+  draftFromServer,
+  emptyDraft,
+  fileUrl,
+  fmtCount,
+  msg,
+  openExternal,
+  parsePairs,
+  STATUS_LABEL,
+  type McpDraft,
+  type Pane,
+  type Tab,
+} from "./plugins/model";
 
 export function Plugins() {
   const toast = useApp((s) => s.toast);
@@ -237,13 +60,13 @@ export function Plugins() {
   const [skillFile, setSkillFile] = useState<{ path: string; content: string } | null>(null);
 
   const [mcpInput, setMcpInput] = useState("");
-  const [mcpResults, setMcpResults] = useState<any[]>([]);
+  const [mcpResults, setMcpResults] = useState<MarketMcpItem[]>([]);
   const [mcpCursor, setMcpCursor] = useState<string | null>(null);
   const [mcpLoading, setMcpLoading] = useState(false);
   const [mcpSearched, setMcpSearched] = useState(false);
 
   const [skillInput, setSkillInput] = useState("");
-  const [skillResults, setSkillResults] = useState<any[]>([]);
+  const [skillResults, setSkillResults] = useState<MarketSkillItem[]>([]);
   const [skillOffset, setSkillOffset] = useState(0);
   const [skillTotal, setSkillTotal] = useState(0);
   const [skillLoading, setSkillLoading] = useState(false);
@@ -256,11 +79,11 @@ export function Plugins() {
   const [translated, setTranslated] = useState<Record<string, string>>({});
   const [translating, setTranslating] = useState<Record<string, boolean>>({});
 
-  const [mcpView, setMcpView] = useState<any | null>(null);
+  const [mcpView, setMcpView] = useState<MarketMcpItem | null>(null);
   const [mcpViewLoading, setMcpViewLoading] = useState(false);
   const [mcpLocal, setMcpLocal] = useState<McpServerRow | null>(null);
   const [skillView, setSkillView] = useState<{
-    item: any;
+    item: MarketSkillItem;
     body: string;
     loading: boolean;
     error: string;
@@ -430,22 +253,23 @@ export function Plugins() {
     }
   };
 
-  const mcpCardKey = (item: any) => String(item?.id ?? item?.name ?? "");
+  const mcpCardKey = (item: MarketMcpItem) => String(item?.id ?? item?.name ?? "");
 
-  const mcpDescription = (item: any) => {
+  const mcpDescription = (item: MarketMcpItem) => {
     const key = mcpCardKey(item);
     return translated[key] || String(item?.description ?? "");
   };
 
-  const skillCardKey = (item: any) => String(item?.marketId ?? item?.id ?? item?.slug ?? "");
+  const skillCardKey = (item: MarketSkillItem) =>
+    String(item?.marketId ?? item?.id ?? item?.slug ?? "");
 
-  const skillDescription = (item: any) => {
+  const skillDescription = (item: MarketSkillItem) => {
     const key = skillCardKey(item);
     return translated[key] || String(item?.description ?? "");
   };
 
   /** 市场条目对应的已安装技能 */
-  const installedSkillFor = (item: any): SkillRow | null => {
+  const installedSkillFor = (item: MarketSkillItem): SkillRow | null => {
     const marketId = String(item?.marketId ?? "").trim();
     const slug = String(item?.slug ?? "").trim();
     const sourceUrl = String(item?.sourceUrl ?? "").trim();
@@ -460,7 +284,7 @@ export function Plugins() {
   };
 
   /** 市场条目对应的已安装 MCP（按名称匹配） */
-  const installedMcpFor = (item: any): McpServerRow | null => {
+  const installedMcpFor = (item: MarketMcpItem): McpServerRow | null => {
     const names = [item?.title, item?.name]
       .map((x) => String(x ?? "").trim().toLowerCase())
       .filter(Boolean);
@@ -496,34 +320,33 @@ export function Plugins() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pane, tab]);
 
-  const saveMcp = async () => {
-    if (!editor) return;
-    if (!editor.name.trim()) {
+  const saveMcp = async (draft: McpDraft) => {
+    if (!draft.name.trim()) {
       toast("请填写服务名称", "error");
       return;
     }
     setSaving(true);
     try {
-      const existing = editor.id ? servers.find((s) => s.id === editor.id) : null;
-      const enabled = editor.connectAfter ? true : existing ? existing.enabled === 1 : false;
+      const existing = draft.id ? servers.find((s) => s.id === draft.id) : null;
+      const enabled = draft.connectAfter ? true : existing ? existing.enabled === 1 : false;
       const saved = await api.mcpSave({
-        id: editor.id,
-        name: editor.name.trim(),
-        transport: editor.transport,
-        command: editor.command.trim(),
-        args: editor.argsText
+        id: draft.id,
+        name: draft.name.trim(),
+        transport: draft.transport,
+        command: draft.command.trim(),
+        args: draft.argsText
           .split("\n")
           .map((x) => x.trim())
           .filter(Boolean),
-        env: parsePairs(editor.envText),
-        url: editor.url.trim(),
-        headers: parsePairs(editor.headersText),
+        env: parsePairs(draft.envText),
+        url: draft.url.trim(),
+        headers: parsePairs(draft.headersText),
         enabled,
-        auto_approve: editor.auto_approve,
-        description: editor.description ?? "",
-        logoUrl: editor.logoUrl ?? "",
+        auto_approve: draft.auto_approve,
+        description: draft.description ?? "",
+        logoUrl: draft.logoUrl ?? "",
       });
-      if (editor.connectAfter) {
+      if (draft.connectAfter) {
         try {
           await api.mcpConnect(saved.id);
         } catch (e) {
@@ -539,7 +362,7 @@ export function Plugins() {
     }
   };
 
-  const openMcpView = async (item: any) => {
+  const openMcpView = async (item: MarketMcpItem) => {
     setMcpView({ ...item });
     const id = String(item?.id ?? "");
     const hasConfig = Array.isArray(item?.serverConfig) && item.serverConfig.length > 0;
@@ -547,7 +370,7 @@ export function Plugins() {
     setMcpViewLoading(true);
     try {
       const detail = await api.mcpMarketDetail(id);
-      setMcpView((prev: any) => ({ ...(prev ?? {}), ...detail }));
+      setMcpView((prev) => ({ ...(prev ?? {}), ...detail }));
     } catch {
       /* 保留列表里的基础信息 */
     } finally {
@@ -555,7 +378,7 @@ export function Plugins() {
     }
   };
 
-  const openSkillView = async (item: any) => {
+  const openSkillView = async (item: MarketSkillItem) => {
     const id = String(item?.marketId ?? item?.id ?? "");
     if (!id || item?.source !== "modelscope") {
       setSkillView({ item, body: "", loading: false, error: "" });
@@ -594,7 +417,7 @@ export function Plugins() {
       installedId: s.id,
     });
     try {
-      const detail: any = await api.skillGet(s.id, false);
+      const detail = await api.skillGet(s.id, false);
       setSkillView((prev) =>
         prev ? { ...prev, body: String(detail?.body ?? ""), loading: false } : prev,
       );
@@ -605,7 +428,7 @@ export function Plugins() {
     }
   };
 
-  const addMcpFromMarket = async (item: any) => {
+  const addMcpFromMarket = async (item: MarketMcpItem) => {
     const id = String(item?.id ?? "");
     const hasConfig =
       Array.isArray(item?.serverConfig) && item.serverConfig.length > 0;
@@ -734,11 +557,11 @@ export function Plugins() {
     }
   };
 
-  const installSkill = async (item: any) => {
+  const installSkill = async (item: MarketSkillItem) => {
     const key = String(item?.slug ?? item?.id ?? "");
     setInstalling(key);
     try {
-      let res: any;
+      let res: SkillInstallResult;
       if (item?.source === "modelscope") {
         res = await api.skillInstallModelscope({
           id: String(item?.marketId ?? item?.id ?? ""),
@@ -811,17 +634,8 @@ export function Plugins() {
     }
   };
 
-  const preview = editor
-    ? editor.transport === "stdio"
-      ? `${editor.command} ${editor.argsText
-          .split("\n")
-          .map((x) => x.trim())
-          .filter(Boolean)
-          .join(" ")}`.trim()
-      : editor.url
-    : "";
 
-  const mcpTransports = (item: any) => {
+  const mcpTransports = (item: MarketMcpItem) => {
     const cfg = Array.isArray(item?.serverConfig) ? item.serverConfig[0] : null;
     if (cfg) {
       const t = String(cfg.transport ?? "");
@@ -1126,7 +940,7 @@ export function Plugins() {
                     className="btn sm ghost"
                     onClick={(e) => {
                       e.stopPropagation();
-                      openExternal(item.repository.url);
+                      openExternal(item.repository?.url);
                     }}
                   >
                     <ExternalLink size={12} />
@@ -1375,130 +1189,12 @@ export function Plugins() {
       </div>
 
       {editor && (
-        <Modal
-          title={editor.id ? "配置 MCP 服务" : "添加 MCP 服务"}
-          sub="stdio 会在本机启动命令；HTTP 会访问远程地址"
+        <McpEditor
+          initial={editor}
+          saving={saving}
+          onSave={saveMcp}
           onClose={() => setEditor(null)}
-          wide
-          footer={
-            <>
-              <button className="btn" onClick={() => setEditor(null)}>
-                取消
-              </button>
-              <button className="btn primary" onClick={saveMcp} disabled={saving}>
-                {saving ? "保存中…" : "保存"}
-              </button>
-            </>
-          }
-        >
-          <div className="plugin-form">
-            <div className="field">
-              <label>名称</label>
-              <input
-                className="input"
-                value={editor.name}
-                onChange={(e) => setEditor({ ...editor, name: e.target.value })}
-                placeholder="例如 filesystem"
-              />
-            </div>
-            <div className="field">
-              <label>传输方式</label>
-              <div className="seg">
-                <button
-                  className={editor.transport === "stdio" ? "on" : ""}
-                  onClick={() => setEditor({ ...editor, transport: "stdio" })}
-                >
-                  stdio 本地进程
-                </button>
-                <button
-                  className={editor.transport === "http" ? "on" : ""}
-                  onClick={() => setEditor({ ...editor, transport: "http" })}
-                >
-                  HTTP / HTTPS
-                </button>
-              </div>
-            </div>
-
-            {editor.transport === "stdio" ? (
-              <>
-                <div className="field">
-                  <label>启动命令</label>
-                  <input
-                    className="input"
-                    value={editor.command}
-                    onChange={(e) => setEditor({ ...editor, command: e.target.value })}
-                    placeholder="npx"
-                  />
-                </div>
-                <div className="field">
-                  <label>参数（每行一个）</label>
-                  <textarea
-                    className="textarea"
-                    value={editor.argsText}
-                    onChange={(e) => setEditor({ ...editor, argsText: e.target.value })}
-                    placeholder={"-y\n@modelcontextprotocol/server-filesystem\nD:\\Documents"}
-                  />
-                </div>
-                <div className="field">
-                  <label>环境变量（KEY=VALUE，每行一个）</label>
-                  <textarea
-                    className="textarea"
-                    value={editor.envText}
-                    onChange={(e) => setEditor({ ...editor, envText: e.target.value })}
-                    placeholder={"API_KEY=\nROOT="}
-                  />
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="field">
-                  <label>远程地址</label>
-                  <input
-                    className="input"
-                    value={editor.url}
-                    onChange={(e) => setEditor({ ...editor, url: e.target.value })}
-                    placeholder="https://example.com/mcp"
-                  />
-                </div>
-                <div className="field">
-                  <label>请求头（Header=Value，每行一个）</label>
-                  <textarea
-                    className="textarea"
-                    value={editor.headersText}
-                    onChange={(e) => setEditor({ ...editor, headersText: e.target.value })}
-                    placeholder={"Authorization=Bearer ..."}
-                  />
-                </div>
-              </>
-            )}
-
-            <div className="plugin-form-row">
-              <Switch
-                on={editor.auto_approve}
-                onChange={(v) => setEditor({ ...editor, auto_approve: v })}
-              />
-              <div>
-                <div>自动放行</div>
-                <div className="tiny muted">开启后该服务的工具不再逐次询问，请只对可信服务开启</div>
-              </div>
-            </div>
-            <div className="plugin-form-row">
-              <Switch
-                on={editor.connectAfter}
-                onChange={(v) => setEditor({ ...editor, connectAfter: v })}
-              />
-              <div>
-                <div>保存后立即连接</div>
-                <div className="tiny muted">连接后会拉取工具列表并缓存</div>
-              </div>
-            </div>
-
-            <div className="plugin-preview">
-              <div className="tiny muted">将执行 / 访问</div>
-              <code>{preview || "（尚未填写）"}</code>
-            </div>
-          </div>
-        </Modal>
+        />
       )}
 
       {mcpView && (

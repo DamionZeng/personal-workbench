@@ -1,21 +1,10 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import {
-  Activity,
-  Check,
-  ChevronDown,
   Copy,
   Eraser,
-  Loader2,
-  Mic,
-  Plus,
-  Send,
-  Server,
   Square,
-  Trash2,
   Undo2,
-  Wand2,
-  X,
 } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../store";
@@ -34,15 +23,18 @@ import { runAgent, setToolAlwaysAllowed } from "../agent/runtime";
 import { agentSessionStore } from "../agent/session";
 import { runningSessions } from "../agent/running";
 import { streamStore } from "../agent/stream";
-import { AgentActivity, type ActivityStep } from "../components/AgentActivity";
+import { AgentActivity } from "../components/AgentActivity";
 import { AgentApproval } from "../components/AgentApproval";
 import { Confirm } from "../components/Common";
 import { Markdown } from "../components/Markdown";
+import { StreamingBubble } from "./assistant/StreamingBubble";
+import { AgentRail } from "./assistant/AgentRail";
+import { SessionSidebar } from "./assistant/SessionSidebar";
+import { Composer, type PickedTag } from "./assistant/Composer";
+import { buildTurns, sessionDayGroup } from "./assistant/turns";
 import {
-  detectSlash,
   enableSlashItem,
   rankSlashItems,
-  SlashMenu,
   useSlashItems,
   type SlashItem,
 } from "../components/SlashMenu";
@@ -61,79 +53,10 @@ const ROBO_SUGGESTIONS = [
   "看看我最近有哪些快到期的订阅",
 ];
 
-interface Turn {
-  key: string;
-  user: StoredMessage;
-  steps: ActivityStep[];
-  final?: StoredMessage;
-}
-
-/** 输入框里已选中的技能 / MCP 标签 */
-interface PickedTag {
-  id: string;
-  kind: "skill" | "mcp";
-  name: string;
-  hint: string;
-}
-
 /** 按会话记住输入框里的插件标签，切换会话或离开页面后回来仍能恢复 */
 const sessionPicks = new Map<string, PickedTag[]>();
 
-/** 一轮对话 = 用户消息 + 若干步骤（一次模型响应中的一组工具调用算一步）+ 最终回答 */
-function buildTurns(messages: StoredMessage[]): Turn[] {
-  const turns: Turn[] = [];
-  let current: Turn | null = null;
-  for (const m of messages) {
-    if (m.role === "user") {
-      current = { key: m.id ?? `turn_${turns.length}`, user: m, steps: [] };
-      turns.push(current);
-      continue;
-    }
-    if (m.role === "system" || !current) continue;
-    if (m.role === "assistant") {
-      if (m.tool_calls?.length) {
-        current.steps.push({
-          key: m.id ?? `step_${current.steps.length}`,
-          text: m.content,
-          tools: m.tool_calls.map((call) => ({ call })),
-        });
-      } else {
-        current.final = m;
-      }
-    } else if (m.role === "tool") {
-      for (let i = current.steps.length - 1; i >= 0; i--) {
-        const slot = current.steps[i].tools.find((t) => t.call.id === m.tool_call_id);
-        if (slot) {
-          slot.result = m;
-          break;
-        }
-      }
-    }
-  }
-  return turns;
-}
-
-/** 按最近更新日期给普通会话分组 */
-function sessionDayGroup(updatedAt: string): "today" | "yesterday" | "earlier" {
-  const t = new Date(updatedAt).getTime();
-  if (Number.isNaN(t)) return "earlier";
-  const now = new Date();
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  if (t >= start) return "today";
-  if (t >= start - 86400000) return "yesterday";
-  return "earlier";
-}
-
-/** 流式文本单独订阅流缓冲，父组件不随 token 重渲染 */
-function StreamingBubble() {
-  const text = useSyncExternalStore(streamStore.subscribe, streamStore.get);
-  if (!text) return null;
-  return (
-    <div className="agent-msg assistant">
-      <div className="chat-bubble assistant">{text}</div>
-    </div>
-  );
-}
+/** 按最近更新日期给普通会话分组（见 assistant/turns） */
 
 export function Assistant({ embedded = false }: { embedded?: boolean }) {
   const settings = useApp((s) => s.settings);
@@ -854,54 +777,6 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
     return buckets.filter((b) => b.items.length > 0);
   }, [sessions]);
 
-  const renderSession = (s: AgentSessionRow) => (
-    <div
-      key={s.id}
-      className={`agent-session-item ${s.id === sessionId ? "on" : ""}${
-        s.title === "robo" ? " robo" : ""
-      }`}
-      onClick={() => {
-        if (busy || s.id === sessionId) return;
-        switchTo(s.id);
-      }}
-      onDoubleClick={() => {
-        setEditingId(s.id);
-        setTitleDraft(s.title);
-      }}
-    >
-      {editingId === s.id ? (
-        <input
-          className="agent-session-input"
-          value={titleDraft}
-          autoFocus
-          onChange={(e) => setTitleDraft(e.target.value)}
-          onBlur={() => commitRename(s.id)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") commitRename(s.id);
-            if (e.key === "Escape") setEditingId(null);
-          }}
-        />
-      ) : (
-        <>
-          {runningIds.has(s.id) && (
-            <Loader2 size={12} className="tool-spin agent-session-spin" />
-          )}
-          <span className="agent-session-title">{s.title}</span>
-        </>
-      )}
-      <button
-        className="agent-session-del"
-        title="删除会话"
-        onClick={(e) => {
-          e.stopPropagation();
-          setDelTarget(s);
-        }}
-      >
-        <Trash2 size={12} />
-      </button>
-    </div>
-  );
-
   return (
     <div className={`page assistant-page${embedded ? " embedded" : ""}`}>
       {!embedded && (
@@ -928,43 +803,33 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
 
       <div className="page-body agent-page-body">
         <div className="agent-body">
-          <aside className="agent-sessions">
-            <div className="agent-sessions-head">
-              <span>会话</span>
-              <button
-                className="icon-btn"
-                title="新建会话"
-                onClick={() => {
-                  if (busy) return;
-                  void newSession();
-                }}
-                disabled={busy}
-              >
-                <Plus size={14} />
-              </button>
-            </div>
-            <div className="agent-session-list">
-              {sessions.length === 0 && <div className="agent-session-empty">还没有会话</div>}
-              {/* robo 固定在第一行 */}
-              {roboSession && renderSession(roboSession)}
-              {groups.map((g) => {
-                const closed = !!folded[g.key];
-                return (
-                  <div key={g.key} className="agent-session-group">
-                    <button
-                      className="agent-session-group-head"
-                      onClick={() => setFolded((prev) => ({ ...prev, [g.key]: !closed }))}
-                    >
-                      <ChevronDown size={12} className={closed ? "closed" : ""} />
-                      <span>{g.label}</span>
-                      <span className="agent-session-group-count">{g.items.length}</span>
-                    </button>
-                    {!closed && g.items.map(renderSession)}
-                  </div>
-                );
-              })}
-            </div>
-          </aside>
+          <SessionSidebar
+            sessions={sessions}
+            roboSession={roboSession}
+            groups={groups}
+            sessionId={sessionId}
+            busy={busy}
+            runningIds={runningIds}
+            folded={folded}
+            editingId={editingId}
+            titleDraft={titleDraft}
+            onToggleGroup={(key) =>
+              setFolded((prev) => ({ ...prev, [key]: !prev[key] }))
+            }
+            onSwitch={switchTo}
+            onStartRename={(s) => {
+              setEditingId(s.id);
+              setTitleDraft(s.title);
+            }}
+            onTitleDraft={setTitleDraft}
+            onCommitRename={commitRename}
+            onCancelRename={() => setEditingId(null)}
+            onRequestDelete={setDelTarget}
+            onNew={() => {
+              if (busy) return;
+              void newSession();
+            }}
+          />
 
           <section className="agent-main">
             <div
@@ -1058,176 +923,42 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
               <AgentApproval run={approval.run} onDecide={decide} />
             )}
 
-            <div className="agent-composer">
-              {slash && (
-                <SlashMenu
-                  items={slashList}
-                  index={slashIndex}
-                  emptyHint="没有匹配的技能或 MCP，请先在插件页安装"
-                  onHover={setSlashIndex}
-                  onPick={pickSlash}
-                />
-              )}
-              <div className="composer-input">
-                {picked.map((p) => (
-                  <span key={p.id} className={`composer-tag ${p.kind}`}>
-                    {p.kind === "skill" ? <Wand2 size={12} /> : <Server size={12} />}
-                    <span className="composer-tag-name">{p.name}</span>
-                    <button
-                      type="button"
-                      title="移除"
-                      onClick={() => setPicked((prev) => prev.filter((x) => x.id !== p.id))}
-                    >
-                      <X size={11} />
-                    </button>
-                  </span>
-                ))}
-                <textarea
-                ref={inputRef}
-                rows={1}
-                placeholder="让助手做点什么，输入 / 选择技能或 MCP，Enter 发送，Shift+Enter 换行"
-                value={input}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  setInput(value);
-                  const caret = e.target.selectionStart ?? value.length;
-                  setSlash(detectSlash(value, caret));
-                }}
-                onClick={(e) => {
-                  const el = e.currentTarget;
-                  setSlash(detectSlash(el.value, el.selectionStart ?? el.value.length));
-                }}
-                onBlur={() => setSlash(null)}
-                onKeyDown={(e) => {
-                  if (slash && slashList.length > 0) {
-                    if (e.key === "ArrowDown") {
-                      e.preventDefault();
-                      setSlashIndex((i) => (i + 1) % slashList.length);
-                      return;
-                    }
-                    if (e.key === "ArrowUp") {
-                      e.preventDefault();
-                      setSlashIndex((i) => (i - 1 + slashList.length) % slashList.length);
-                      return;
-                    }
-                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      pickSlash(slashList[slashIndex]);
-                      return;
-                    }
-                    if (e.key === "Tab") {
-                      e.preventDefault();
-                      pickSlash(slashList[slashIndex]);
-                      return;
-                    }
-                    if (e.key === "Escape") {
-                      e.preventDefault();
-                      setSlash(null);
-                      return;
-                    }
-                  }
-                  if (sessionRunning) return;
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    send(composeText());
-                  }
-                }}
-              />
-              </div>
-              <div className="agent-composer-bar">
-                <button
-                  className={`icon-btn mic-btn ${voice}`}
-                  title={
-                    voice === "recording"
-                      ? "点击停止录音"
-                      : voice === "transcribing"
-                        ? "正在转写…"
-                        : "语音输入"
-                  }
-                  onClick={toggleVoice}
-                  disabled={busy || voice === "transcribing"}
-                >
-                  {voice === "transcribing" ? (
-                    <Loader2 size={15} className="tool-spin" />
-                  ) : (
-                    <Mic size={15} />
-                  )}
-                </button>
-                {voice === "recording" && <span className="composer-hint">正在录音，点击麦克风结束</span>}
-                {modelList.length > 0 ? (
-                  <div className="composer-model-wrap" ref={modelWrapRef}>
-                    <button
-                      className="composer-model-btn"
-                      onClick={() => setModelOpen((v) => !v)}
-                      disabled={busy}
-                      title="切换本次对话使用的模型"
-                    >
-                      <span className="cm-name">{current?.model || "选择模型"}</span>
-                      <ChevronDown size={12} className={modelOpen ? "up" : ""} />
-                    </button>
-                    {modelOpen && (
-                      <div className="model-menu">
-                        <div className="model-menu-title">选择模型</div>
-                        {modelList.map((m) => (
-                          <button
-                            key={m.id}
-                            className={`model-item${m.id === current?.id ? " on" : ""}`}
-                            onClick={() => {
-                              chooseModel(m.id);
-                              setModelOpen(false);
-                            }}
-                          >
-                            <span className="mi-text">
-                              <span className="mi-name">{m.model || "未填写模型"}</span>
-                              <span className="mi-id">{m.name}</span>
-                            </span>
-                            {m.id === current?.id && <Check size={13} />}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <span className="composer-model-empty">未配置模型</span>
-                )}
-                {sessionRunning ? (
-                  <button className="chat-send stop" onClick={stop} title="停止">
-                    <Square size={13} />
-                  </button>
-                ) : (
-                  <button
-                    className="chat-send"
-                    onClick={() => send(composeText())}
-                    disabled={!input.trim() && picked.length === 0}
-                  >
-                    <Send size={15} />
-                  </button>
-                )}
-              </div>
-            </div>
+            <Composer
+              slash={slash}
+              setSlash={setSlash}
+              slashList={slashList}
+              slashIndex={slashIndex}
+              setSlashIndex={setSlashIndex}
+              pickSlash={pickSlash}
+              picked={picked}
+              setPicked={setPicked}
+              input={input}
+              setInput={setInput}
+              inputRef={inputRef}
+              voice={voice}
+              busy={busy}
+              modelList={modelList}
+              current={current}
+              modelOpen={modelOpen}
+              setModelOpen={setModelOpen}
+              modelWrapRef={modelWrapRef}
+              chooseModel={chooseModel}
+              sessionRunning={sessionRunning}
+              send={send}
+              composeText={composeText}
+              stop={stop}
+              toggleVoice={toggleVoice}
+            />
           </section>
 
           {!embedded && (
-            <aside className="agent-rail">
-              <div className="agent-rail-block">
-                <div className="agent-rail-title">
-                  <Activity size={13} />
-                  运行状态
-                </div>
-                <div className={`agent-status ${sessionRunning ? "busy" : ""}`}>{statusText}</div>
-                <div className="agent-rail-sub">已执行工具 {toolCount} 次</div>
-              </div>
-              <div className="agent-rail-block">
-                <div className="agent-rail-title">当前会话</div>
-                <div className="agent-rail-sub">{activeSession?.title ?? "未选择"}</div>
-                <div className="agent-rail-sub">
-                  {messages.filter((m) => m.role === "user").length} 轮对话
-                </div>
-              </div>
-              <div className="agent-rail-tip">
-                危险操作会在执行前询问；勾选「始终允许」后可在本机记住该工具。
-              </div>
-            </aside>
+            <AgentRail
+              statusText={statusText}
+              running={sessionRunning}
+              toolCount={toolCount}
+              sessionTitle={activeSession?.title ?? "未选择"}
+              turnCount={messages.filter((m) => m.role === "user").length}
+            />
           )}
         </div>
       </div>

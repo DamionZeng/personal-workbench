@@ -1,6 +1,7 @@
 import { api } from "../api";
 import { useApp } from "../store";
 import type { DataDomain } from "../store";
+import type { Task } from "../types";
 import type { ToolSpec } from "./types";
 
 /** 写操作后只刷新受影响的数据域 */
@@ -20,7 +21,21 @@ const strList = (v: unknown): string[] =>
 const pick = <T,>(args: Record<string, unknown>, key: string, current: T): T =>
   key in args ? (args[key] as T) : current;
 
-function slimTask(t: any) {
+/** 概览里的任务字段是精简版，这里用结构兼容的最小类型 */
+type TaskLike = Pick<Task, "id" | "title" | "status" | "due_date" | "due_time" | "priority"> & {
+  tags?: string[];
+};
+
+type NoteLike = {
+  id: string;
+  title: string;
+  summary?: string;
+  pinned?: number;
+  updated_at: string;
+  tags?: string[];
+};
+
+function slimTask(t: TaskLike) {
   return {
     id: t.id,
     title: t.title,
@@ -32,7 +47,7 @@ function slimTask(t: any) {
   };
 }
 
-function slimNote(n: any) {
+function slimNote(n: NoteLike) {
   return {
     id: n.id,
     title: n.title,
@@ -466,7 +481,7 @@ export const TOOLS: ToolSpec[] = [
     summarize: (a) => `添加 ${Array.isArray(a.items) ? a.items.length : 0} 个文件引用`,
     run: async (a) => {
       const items = (Array.isArray(a.items) ? a.items : [])
-        .map((x: any) => ({ path: str(x?.path), name: str(x?.name) || undefined }))
+        .map((x: Record<string, unknown>) => ({ path: str(x?.path), name: str(x?.name) || undefined }))
         .filter((x) => x.path);
       return api.fileAdd(items);
     },

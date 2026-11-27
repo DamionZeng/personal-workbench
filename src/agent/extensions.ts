@@ -1,5 +1,5 @@
 import { api } from "../api";
-import type { SkillRow } from "../types";
+import type { McpToolInfo, SkillRow } from "../types";
 import type { ToolSpec } from "./types";
 
 export interface AgentExtensions {
@@ -116,7 +116,7 @@ function buildSkillPrompt(skills: SkillRow[]) {
 
 function mcpToolsFor(
   server: { id: string; name: string; auto_approve: number },
-  tools: any[],
+  tools: McpToolInfo[],
   used: Set<string>,
 ): ToolSpec[] {
   const out: ToolSpec[] = [];

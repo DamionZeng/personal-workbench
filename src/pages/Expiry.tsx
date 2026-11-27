@@ -19,6 +19,7 @@ import { api } from "../api";
 import { useApp } from "../store";
 import type { ExpiryItem, ExpiryPayload, VaultItem } from "../types";
 import { cn, daysLabel, tagClass } from "../utils";
+import { useContextMenu } from "../hooks";
 import { Confirm, ContextMenu, DatePicker, Empty, Modal, Select, TagPicker } from "../components/Common";
 import { VAULT_STATUS_LABEL, fieldOf, typeLabel } from "../vaultTemplates";
 
@@ -47,13 +48,11 @@ export function Expiry() {
 
   const [edit, setEdit] = useState<Partial<ExpiryItem> | null>(null);
   const [confirm, setConfirm] = useState<{ type: "delete" | "cancel"; id: string; name: string } | null>(null);
-  const [ctx, setCtx] = useState<{
-    x: number;
-    y: number;
+  const { ctx, open: openCtx, close: closeCtx } = useContextMenu<{
     mode: "expiry" | "subs";
     category?: string;
     del?: { type: "delete" | "cancel"; id: string; name: string };
-  } | null>(null);
+  }>();
 
   const newExpiry = (category = "其他") =>
     setEdit({ title: "", date: "", category, notes: "", tags: [] });
@@ -77,7 +76,7 @@ export function Expiry() {
   const locked = data?.vault_locked ?? false;
 
   const grouped = useMemo(() => {
-    const map: Record<string, any[]> = {};
+    const map: Record<string, ExpiryItem[]> = {};
     [...openItems, ...secureItems].forEach((it) => {
       const g = it.group || "更远";
       (map[g] = map[g] || []).push(it);
@@ -157,8 +156,7 @@ export function Expiry() {
           <div
             style={{ maxWidth: 960, margin: "0 auto" }}
             onContextMenu={(e) => {
-              e.preventDefault();
-              setCtx({ x: e.clientX, y: e.clientY, mode: "expiry" });
+              openCtx(e, { mode: "expiry" });
             }}
           >
             {locked && (data?.vault_count ?? 0) > 0 && (
@@ -207,11 +205,8 @@ export function Expiry() {
                           key={`${it.kind}-${it.id}`}
                           className="expiry-row"
                           onContextMenu={(e) => {
-                            e.preventDefault();
                             e.stopPropagation();
-                            setCtx({
-                              x: e.clientX,
-                              y: e.clientY,
+                            openCtx(e, {
                               mode: "expiry",
                               category: it.category || "其他",
                               del:
@@ -339,10 +334,7 @@ export function Expiry() {
                           key={it.id}
                           className="card sub-card"
                           onContextMenu={(e) => {
-                            e.preventDefault();
-                            setCtx({
-                              x: e.clientX,
-                              y: e.clientY,
+                            openCtx(e, {
                               mode: "subs",
                               del:
                                 status !== "cancelled"
@@ -451,7 +443,7 @@ export function Expiry() {
         <ContextMenu
           x={ctx.x}
           y={ctx.y}
-          onClose={() => setCtx(null)}
+          onClose={closeCtx}
           items={[
             ...(ctx.mode === "expiry"
               ? [

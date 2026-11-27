@@ -247,7 +247,7 @@ export function TopBar() {
         key: `clip-${c.id}`,
         group: "剪贴板",
         title: c.title,
-        sub: c.snippet,
+        sub: c.snippet ?? undefined,
         icon: <ClipboardList size={15} />,
         action: () => go("clipboard"),
       }),

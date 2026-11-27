@@ -3,8 +3,9 @@ import type { ClipboardEvent, DragEvent } from "react";
 import { Eye, FileText, Pin, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../store";
-import type { Note } from "../types";
+import type { Note, NoteLinks } from "../types";
 import { cn, relativeTime, tagClass, useDebounced } from "../utils";
+import { useContextMenu } from "../hooks";
 import { ContextMenu, Empty, TagPicker } from "../components/Common";
 import { Markdown } from "../components/Markdown";
 
@@ -45,8 +46,8 @@ export function Notes() {
   const [noteTags, setNoteTags] = useState<string[]>([]);
   const [mode, setMode] = useState<"edit" | "split" | "preview">("split");
   const [titles, setTitles] = useState<{ id: string; title: string }[]>([]);
-  const [links, setLinks] = useState<{ outgoing: any[]; backlinks: any[] } | null>(null);
-  const [ctx, setCtx] = useState<{ x: number; y: number; id?: string } | null>(null);
+  const [links, setLinks] = useState<NoteLinks | null>(null);
+  const { ctx, open: openCtx, close: closeCtx } = useContextMenu<{ id?: string }>();
   const [savedAt, setSavedAt] = useState("");
   const [dirty, setDirty] = useState(false);
 
@@ -286,7 +287,7 @@ export function Notes() {
         <ContextMenu
           x={ctx.x}
           y={ctx.y}
-          onClose={() => setCtx(null)}
+          onClose={closeCtx}
           items={[
             { label: "新建备忘", icon: <Plus size={13} />, onClick: () => createNote("") },
             ...(ctxNote && !ctxNote.deleted_at
@@ -308,8 +309,7 @@ export function Notes() {
           <div
             className="notes-list"
             onContextMenu={(e) => {
-              e.preventDefault();
-              setCtx({ x: e.clientX, y: e.clientY });
+              openCtx(e);
             }}
           >
             <div className="notes-list-head">
@@ -324,16 +324,18 @@ export function Notes() {
                 />
               </div>
               <div className="seg" style={{ width: "100%" }}>
-                {[
-                  ["all", "全部"],
-                  ["pinned", "已固定"],
-                  ["trash", "回收站"],
-                ].map(([k, label]) => (
+                {(
+                  [
+                    ["all", "全部"],
+                    ["pinned", "已固定"],
+                    ["trash", "回收站"],
+                  ] as const
+                ).map(([k, label]) => (
                   <button
                     key={k}
                     className={filterView === k ? "on" : ""}
                     style={{ flex: 1 }}
-                    onClick={() => setFilterView(k as any)}
+                    onClick={() => setFilterView(k)}
                   >
                     {label}
                   </button>
@@ -350,9 +352,8 @@ export function Notes() {
                     className={cn("note-item", note?.id === n.id && "active")}
                     onClick={() => setActiveNoteId(n.id)}
                     onContextMenu={(e) => {
-                      e.preventDefault();
                       e.stopPropagation();
-                      setCtx({ x: e.clientX, y: e.clientY, id: n.id });
+                      openCtx(e, { id: n.id });
                     }}
                   >
                     <div className="t">
@@ -416,15 +417,17 @@ export function Notes() {
                     {readOnly ? "已删除" : dirty ? "编辑中…" : savedAt ? `已保存 ${savedAt}` : "自动保存"}
                   </span>
                   <div className="seg">
-                    {[
-                      ["edit", "编辑"],
-                      ["split", "分栏"],
-                      ["preview", "预览"],
-                    ].map(([k, label]) => (
+                    {(
+                      [
+                        ["edit", "编辑"],
+                        ["split", "分栏"],
+                        ["preview", "预览"],
+                      ] as const
+                    ).map(([k, label]) => (
                       <button
                         key={k}
                         className={mode === k ? "on" : ""}
-                        onClick={() => setMode(k as any)}
+                        onClick={() => setMode(k)}
                       >
                         {label}
                       </button>
@@ -489,7 +492,7 @@ export function Notes() {
                       key={o.title}
                       className={cn("tag", !o.exists && "muted")}
                       style={{ cursor: "pointer" }}
-                      onClick={() => (o.exists ? openWiki(o.id) : createWiki(o.title))}
+                      onClick={() => (o.exists && o.id ? openWiki(o.id) : createWiki(o.title))}
                     >
                       {o.title}
                     </span>

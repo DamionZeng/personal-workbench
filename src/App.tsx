@@ -21,6 +21,13 @@ import { Plugins } from "./pages/Plugins";
 import { runningSessions } from "./agent/running";
 import type { View } from "./types";
 
+/** 后端事件里会携带的字段（不同事件取用不同子集） */
+type BackendEventPayload = {
+  sessionId?: string;
+  running?: boolean;
+  q?: string;
+};
+
 function CurrentPage({ unread }: { unread: number }) {
   const view = useApp((s) => s.view);
   switch (view) {
@@ -132,7 +139,7 @@ export default function App() {
     const unlisteners: (() => void)[] = [];
     let alive = true;
     const bind = async () => {
-      const pairs: [string, (p: any) => void][] = [
+      const pairs: [string, (p: BackendEventPayload) => void][] = [
         [
           "vault-locked",
           () => {
@@ -208,7 +215,7 @@ export default function App() {
         ],
       ];
       for (const [name, handler] of pairs) {
-        const un = await listen(name, (e) => handler(e.payload));
+        const un = await listen(name, (e) => handler(e.payload as BackendEventPayload));
         if (!alive) {
           un();
           return;
@@ -288,7 +295,10 @@ export default function App() {
   useEffect(() => {
     const protect = settings.screenshot_protect === "true" && view === "vault" && vault.unlocked;
     try {
-      (getCurrentWebviewWindow() as any).setContentProtected?.(protect);
+      const wv = getCurrentWebviewWindow() as unknown as {
+        setContentProtected?: (v: boolean) => Promise<void>;
+      };
+      wv.setContentProtected?.(protect);
     } catch {
       /* ignore */
     }

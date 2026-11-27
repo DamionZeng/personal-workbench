@@ -28,6 +28,7 @@ import type {
   SheetTable,
 } from "../types";
 import { Confirm, ContextMenu, Empty, Modal } from "../components/Common";
+import { useContextMenu } from "../hooks";
 
 const PAGE_SIZE = 100;
 
@@ -232,7 +233,7 @@ function SheetsPanel({
   const [conflict, setConflict] = useState<SheetConflict | null>(null);
   const [conflictName, setConflictName] = useState("");
   const [queue, setQueue] = useState<SheetConflict[]>([]);
-  const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null);
+  const { ctx, open: openCtx, close: closeCtx } = useContextMenu();
 
   const load = async (): Promise<SheetTable[]> => {
     try {
@@ -416,8 +417,7 @@ function SheetsPanel({
   return (
     <div
       onContextMenu={(e) => {
-        e.preventDefault();
-        setCtx({ x: e.clientX, y: e.clientY });
+        openCtx(e);
       }}
     >
       {hasTables && (
@@ -505,7 +505,7 @@ function SheetsPanel({
         <ContextMenu
           x={ctx.x}
           y={ctx.y}
-          onClose={() => setCtx(null)}
+          onClose={closeCtx}
           items={[
             {
               label: "新建表格",
@@ -751,7 +751,7 @@ function FilesPanel({
   const [editName, setEditName] = useState("");
   const [editNotes, setEditNotes] = useState("");
   const [confirmDel, setConfirmDel] = useState<ResourceFile | null>(null);
-  const [ctx, setCtx] = useState<{ x: number; y: number; file?: ResourceFile } | null>(null);
+  const { ctx, open: openCtx, close: closeCtx } = useContextMenu<{ file?: ResourceFile }>();
   const [importing, setImporting] = useState(false);
   const [conflict, setConflict] = useState<FileConflict | null>(null);
   const [conflictName, setConflictName] = useState("");
@@ -936,8 +936,7 @@ function FilesPanel({
     <div
       onContextMenu={(e) => {
         if ((e.target as HTMLElement).closest(".res-file-row")) return;
-        e.preventDefault();
-        setCtx({ x: e.clientX, y: e.clientY });
+        openCtx(e);
       }}
     >
       <div className="res-toolbar">
@@ -968,9 +967,8 @@ function FilesPanel({
               className="res-file-row"
               onDoubleClick={() => openFile(f)}
               onContextMenu={(e) => {
-                e.preventDefault();
                 e.stopPropagation();
-                setCtx({ x: e.clientX, y: e.clientY, file: f });
+                openCtx(e, { file: f });
               }}
             >
               <span className={`res-file-ico${f.exists ? "" : " missing"}`}>{fileIcon(f.ext)}</span>
@@ -1008,7 +1006,7 @@ function FilesPanel({
         <ContextMenu
           x={ctx.x}
           y={ctx.y}
-          onClose={() => setCtx(null)}
+          onClose={closeCtx}
           items={
             ctx.file
               ? [

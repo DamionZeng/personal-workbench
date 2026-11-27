@@ -14,10 +14,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../store";
 import type { Subtask, Task } from "../types";
-import { cn, fmtDateTime, pad, parseCapture, priorityLabel, tagClass, todayStr, uid, useDebounced } from "../utils";
+import { cn, fmtDateTime, parseCapture, priorityLabel, tagClass, todayStr, uid, useDebounced } from "../utils";
+import { useContextMenu, useTaskReorder } from "../hooks";
 import {
   Checkbox,
   Confirm,
@@ -32,7 +34,7 @@ import {
 
 type ViewKey = "today" | "inbox" | "week" | "all" | "completed" | "trash" | "list";
 
-const VIEWS: { key: ViewKey; label: string; icon: any }[] = [
+const VIEWS: { key: ViewKey; label: string; icon: LucideIcon }[] = [
   { key: "today", label: "今天", icon: Circle },
   { key: "inbox", label: "收件箱", icon: Inbox },
   { key: "week", label: "本周", icon: ListChecks },
@@ -116,22 +118,18 @@ export function Tasks() {
   const [create, setCreate] = useState<{ listId?: string; listName?: string } | null>(null);
   const [confirm, setConfirm] = useState<{ type: "task" | "purge"; id: string; name: string } | null>(null);
   const [askComplete, setAskComplete] = useState<Task | null>(null);
-  const [ctx, setCtx] = useState<{
-    x: number;
-    y: number;
+  const { ctx, open: openCtx, close: closeCtx } = useContextMenu<{
     listId?: string;
     listName?: string;
     taskId?: string;
     taskName?: string;
-  } | null>(null);
+  }>();
   const openNewTask = (id?: string) => {
     const target = id ?? (view === "list" ? listId ?? undefined : undefined);
     setCreate({ listId: target, listName: lists.find((l) => l.id === target)?.name });
   };
   const [undo, setUndo] = useState<{ id: string; title: string } | null>(null);
   const undoTimer = useRef<number | undefined>(undefined);
-  const [dragId, setDragId] = useState<string | null>(null);
-  const [overId, setOverId] = useState<string | null>(null);
 
   const load = async () => {
     try {
@@ -147,6 +145,14 @@ export function Tasks() {
       toast(String(e), "error");
     }
   };
+
+  const { dragId, overId, setDragId, setOverId, reset: resetDrag, drop } = useTaskReorder<Task>({
+    onDone: () => bump("tasks"),
+    onError: (e) => {
+      toast(String(e), "error");
+      load();
+    },
+  });
 
   useEffect(() => {
     load();
@@ -200,43 +206,8 @@ export function Tasks() {
     }
   };
 
-  const dropTask = async (target: Task) => {
-    const sourceId = dragId;
-    setDragId(null);
-    setOverId(null);
-    if (!sourceId || sourceId === target.id) return;
-    const from = tasks.findIndex((t) => t.id === sourceId);
-    const to = tasks.findIndex((t) => t.id === target.id);
-    if (from < 0 || to < 0) return;
-    const next = [...tasks];
-    const [moved] = next.splice(from, 1);
-    next.splice(to, 0, moved);
-    setTasks(next);
-
-    const idx = next.findIndex((t) => t.id === moved.id);
-    const prev = next[idx - 1];
-    const after = next[idx + 1];
-    let order: number | null;
-    if (!prev && after) order = (after.sort_order ?? 0) - 1;
-    else if (prev && !after) order = (prev.sort_order ?? 0) + 1;
-    else if (prev && after) {
-      const a = prev.sort_order ?? 0;
-      const b = after.sort_order ?? 0;
-      order = b - a > 0.0001 ? (a + b) / 2 : null;
-    } else order = 1;
-
-    try {
-      if (order === null) {
-        // 相邻任务排序值相同，按当前顺序整体重排
-        await Promise.all(next.map((t, i) => api.taskReorder(t.id, i + 1)));
-      } else {
-        await api.taskReorder(moved.id, order);
-      }
-      bump("tasks");
-    } catch (e) {
-      toast(String(e), "error");
-      load();
-    }
+  const dropTask = (target: Task) => {
+    void drop(tasks, target.id, setTasks);
   };
 
   const addQuick = async () => {
@@ -314,8 +285,7 @@ export function Tasks() {
                 className="row"
                 style={{ gap: 2 }}
                 onContextMenu={(e) => {
-                  e.preventDefault();
-                  setCtx({ x: e.clientX, y: e.clientY, listId: l.id, listName: l.name });
+                  openCtx(e, { listId: l.id, listName: l.name });
                 }}
               >
                 <button
@@ -374,8 +344,7 @@ export function Tasks() {
             className="tasks-main"
             onContextMenu={(e) => {
               if ((e.target as HTMLElement).closest("input, textarea")) return;
-              e.preventDefault();
-              setCtx({ x: e.clientX, y: e.clientY });
+              openCtx(e);
             }}
           >
             <div className="row" style={{ gap: 8, marginBottom: 12 }}>
@@ -467,14 +436,10 @@ export function Tasks() {
                         e.preventDefault();
                         dropTask(t);
                       }}
-                      onDragEnd={() => {
-                        setDragId(null);
-                        setOverId(null);
-                      }}
+                      onDragEnd={resetDrag}
                       onContextMenu={(e) => {
-                        e.preventDefault();
                         e.stopPropagation();
-                        setCtx({ x: e.clientX, y: e.clientY, taskId: t.id, taskName: t.title });
+                        openCtx(e, { taskId: t.id, taskName: t.title });
                       }}
                     >
                       {sort === "manual" && view !== "trash" && (
@@ -566,7 +531,7 @@ export function Tasks() {
         <ContextMenu
           x={ctx.x}
           y={ctx.y}
-          onClose={() => setCtx(null)}
+          onClose={closeCtx}
           items={[
             {
               label: ctx.listName ? `在「${ctx.listName}」新建任务` : "新建任务",

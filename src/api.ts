@@ -1,11 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AgentSessionRow,
+  BackupImportResult,
+  BackupSummary,
   ClipboardItem,
   DashboardData,
+  ExpiryItem,
   ExpiryPayload,
+  McpConnectResult,
+  McpServerConfig,
   McpServerRow,
+  McpToolInfo,
   Note,
+  NoteLinks,
+  ProcessInfo,
+  QuickCapturePayload,
   Reminder,
   ResourceFile,
   SearchResults,
@@ -14,13 +23,19 @@ import type {
   SheetTable,
   SheetSearchResult,
   SheetColumn,
+  SkillInstallResult,
   SkillRow,
   Tag,
   Task,
   TaskList,
+  TrashEntry,
   VaultItem,
+  VaultRecentItem,
   VaultStatus,
+  MarketMcpItem,
+  MarketSkillItem,
 } from "./types";
+import type { StoredMessage } from "./agent/types";
 
 export const api = {
   // vault
@@ -36,7 +51,7 @@ export const api = {
   vaultDelete: (id: string) => invoke("vault_delete", { id }),
   vaultRestore: (id: string) => invoke("vault_restore", { id }),
   vaultPurge: (id: string) => invoke("vault_purge", { id }),
-  vaultRecent: (limit: number) => invoke<any[]>("vault_recent", { limit }),
+  vaultRecent: (limit: number) => invoke<VaultRecentItem[]>("vault_recent", { limit }),
 
   // tasks
   taskList: (filter: Record<string, unknown>) => invoke<Task[]>("task_list", { filter }),
@@ -57,7 +72,7 @@ export const api = {
   listRename: (id: string, name: string) => invoke("list_rename", { id, name }),
   listDelete: (id: string) => invoke("list_delete", { id }),
 
-  trashList: () => invoke<any[]>("trash_list"),
+  trashList: () => invoke<TrashEntry[]>("trash_list"),
   trashRestore: (id: string, recordType: string) =>
     invoke("trash_restore", { id, recordType }),
   trashPurge: (id: string, recordType: string) =>
@@ -72,8 +87,7 @@ export const api = {
   notePin: (id: string, pinned: boolean) => invoke("note_set_pinned", { id, pinned }),
   noteDelete: (id: string) => invoke("note_delete", { id }),
   noteRestore: (id: string) => invoke("note_restore", { id }),
-  noteLinks: (id: string) =>
-    invoke<{ outgoing: any[]; backlinks: any[] }>("note_links", { id }),
+  noteLinks: (id: string) => invoke<NoteLinks>("note_links", { id }),
   noteTitles: () => invoke<{ id: string; title: string }[]>("note_titles"),
   noteSaveImage: (data: string, ext: string) =>
     invoke<{ name: string; size: number }>("note_save_image", { data, ext }),
@@ -86,8 +100,9 @@ export const api = {
 
   // expiry
   expiryList: () => invoke<ExpiryPayload>("expiry_list"),
-  expiryCreate: (payload: any) => invoke("expiry_create", { payload }),
-  expiryUpdate: (id: string, payload: any) => invoke("expiry_update", { id, payload }),
+  expiryCreate: (payload: Partial<ExpiryItem>) => invoke("expiry_create", { payload }),
+  expiryUpdate: (id: string, payload: Partial<ExpiryItem>) =>
+    invoke("expiry_update", { id, payload }),
   expiryDelete: (id: string) => invoke("expiry_delete", { id }),
   expiryRestore: (id: string) => invoke("expiry_restore", { id }),
   expiryArchive: (id: string, kind: string) => invoke("expiry_archive", { id, kind }),
@@ -191,16 +206,17 @@ export const api = {
   petShow: () => invoke("pet_show"),
 
   // quick capture
-  quickSave: (payload: any) => invoke<{ id: string; kind: string }>("quick_capture_save", { payload }),
+  quickSave: (payload: QuickCapturePayload) =>
+    invoke<{ id: string; kind: string }>("quick_capture_save", { payload }),
   quickUndo: () => invoke("quick_capture_undo"),
 
   // backup
   backupExport: (path: string, password: string) =>
     invoke("backup_export", { path, password }),
   backupInspect: (path: string, password: string) =>
-    invoke<any>("backup_inspect", { path, password }),
+    invoke<BackupSummary>("backup_inspect", { path, password }),
   backupImport: (path: string, password: string, mode: string) =>
-    invoke<any>("backup_import", { path, password, mode }),
+    invoke<BackupImportResult>("backup_import", { path, password, mode }),
   backupDefaultDir: () => invoke<string>("backup_dir_default"),
   openDir: (path: string) => invoke<{ ok: boolean }>("open_dir", { path }),
   setDataDir: (path: string) =>
@@ -216,8 +232,8 @@ export const api = {
   agentSessionDelete: (id: string) => invoke("agent_session_delete", { id }),
   agentSessionClear: (id: string) => invoke("agent_session_clear", { id }),
   agentMessages: (sessionId: string) =>
-    invoke<any[]>("agent_message_list", { sessionId }),
-  agentMessageAppend: (sessionId: string, message: any) =>
+    invoke<StoredMessage[]>("agent_message_list", { sessionId }),
+  agentMessageAppend: (sessionId: string, message: StoredMessage) =>
     invoke<{ ok: boolean; id: string; title: string | null }>("agent_message_append", {
       sessionId,
       message,
@@ -228,21 +244,21 @@ export const api = {
 
   // plugins · mcp
   mcpServerList: () => invoke<McpServerRow[]>("mcp_server_list"),
-  mcpSave: (config: any) => invoke<McpServerRow>("mcp_save", { config }),
+  mcpSave: (config: McpServerConfig) => invoke<McpServerRow>("mcp_save", { config }),
   mcpDelete: (id: string) => invoke("mcp_delete", { id }),
   mcpSetEnabled: (id: string, enabled: boolean) =>
     invoke<McpServerRow>("mcp_set_enabled", { id, enabled }),
-  mcpConnect: (id: string) => invoke<any>("mcp_connect", { id }),
-  mcpDisconnect: (id: string) => invoke<any>("mcp_disconnect", { id }),
+  mcpConnect: (id: string) => invoke<McpConnectResult>("mcp_connect", { id }),
+  mcpDisconnect: (id: string) => invoke<{ status: string }>("mcp_disconnect", { id }),
   mcpTools: (id: string) =>
-    invoke<{ tools: any[]; stale?: boolean; error?: string }>("mcp_tools", { id }),
+    invoke<{ tools: McpToolInfo[]; stale?: boolean; error?: string }>("mcp_tools", { id }),
   mcpCall: (id: string, tool: string, args: Record<string, unknown>) =>
-    invoke<{ ok: boolean; text: string; raw: any }>("mcp_call", { id, tool, args }),
+    invoke<{ ok: boolean; text: string; raw: unknown }>("mcp_call", { id, tool, args }),
 
   // plugins · market
   marketMcpSearch: (query: string, cursor?: string | null, limit = 20) =>
     invoke<{
-      items: any[];
+      items: MarketMcpItem[];
       nextCursor: string | null;
       total?: number | null;
       source?: string;
@@ -252,10 +268,10 @@ export const api = {
       cursor: cursor ?? null,
       limit,
     }),
-  mcpMarketDetail: (id: string) => invoke<any>("mcp_market_detail", { id }),
+  mcpMarketDetail: (id: string) => invoke<MarketMcpItem>("mcp_market_detail", { id }),
   marketSkillSearch: (query: string, limit = 24, offset = 0, category = "") =>
     invoke<{
-      items: any[];
+      items: MarketSkillItem[];
       total: number;
       limit: number;
       offset: number;
@@ -287,21 +303,21 @@ export const api = {
     name: string;
     description: string;
     subpath?: string | null;
-  }) => invoke<any>("skill_install_github", payload),
+  }) => invoke<SkillInstallResult>("skill_install_github", payload),
   skillInstallModelscope: (payload: {
     id: string;
     slug: string;
     name: string;
     description: string;
     logoUrl?: string;
-  }) => invoke<any>("skill_install_modelscope", payload),
+  }) => invoke<SkillInstallResult>("skill_install_modelscope", payload),
   skillMarketPreview: (id: string) =>
     invoke<{ readme: string; logoUrl: string }>("skill_market_preview", { id }),
-  skillInstallLocal: (path: string) => invoke<any>("skill_install_local", { path }),
+  skillInstallLocal: (path: string) => invoke<SkillInstallResult>("skill_install_local", { path }),
 
   // computer control
   computerListProcesses: () =>
-    invoke<{ ok: boolean; items: any[] }>("computer_list_processes"),
+    invoke<{ ok: boolean; items: ProcessInfo[] }>("computer_list_processes"),
   computerOpenApp: (target: string) => invoke("computer_open_app", { target }),
   computerFocusWindow: (title: string) => invoke("computer_focus_window", { title }),
   computerScreenshot: () =>

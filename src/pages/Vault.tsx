@@ -25,6 +25,7 @@ import { api } from "../api";
 import { useApp } from "../store";
 import type { VaultItem } from "../types";
 import { cn, relativeTime, tagClass, todayStr } from "../utils";
+import { useContextMenu } from "../hooks";
 import {
   Checkbox,
   Confirm,
@@ -37,9 +38,10 @@ import {
   TagPicker,
 } from "../components/Common";
 import { PasswordGenerator, StrengthBar, passwordStrength } from "../components/PasswordGenerator";
+import type { LucideIcon } from "lucide-react";
 import { VAULT_TYPES, VAULT_STATUS_LABEL, cycleLabel, fieldOf, typeDef, typeLabel } from "../vaultTemplates";
 
-const ICONS: Record<string, any> = {
+const ICONS: Record<string, LucideIcon> = {
   user: User,
   key: KeyRound,
   id: IdCard,
@@ -264,7 +266,7 @@ function VaultMain() {
   const [pgen, setPgen] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<string | null>(null);
   const [confirmDel, setConfirmDel] = useState(false);
-  const [ctx, setCtx] = useState<{ x: number; y: number; type?: string; itemId?: string } | null>(null);
+  const { ctx, open: openCtx, close: closeCtx } = useContextMenu<{ type?: string; itemId?: string }>();
 
   const baseRef = useRef("");
   const draftRef = useRef<VaultItem | null>(null);
@@ -478,8 +480,7 @@ function VaultMain() {
               className={cn("type-btn", type === "all" && "active")}
               onClick={() => setType("all")}
               onContextMenu={(e) => {
-                e.preventDefault();
-                setCtx({ x: e.clientX, y: e.clientY });
+                openCtx(e);
               }}
             >
               <Unlock size={14} /> 全部
@@ -491,8 +492,7 @@ function VaultMain() {
                 className={cn("type-btn", type === t.key && "active")}
                 onClick={() => setType(t.key)}
                 onContextMenu={(e) => {
-                  e.preventDefault();
-                  setCtx({ x: e.clientX, y: e.clientY, type: t.key });
+                  openCtx(e, { type: t.key });
                 }}
               >
                 <TypeIcon type={t.key} size={14} /> {t.label}
@@ -524,8 +524,7 @@ function VaultMain() {
           <div
             className="vault-items"
             onContextMenu={(e) => {
-              e.preventDefault();
-              setCtx({ x: e.clientX, y: e.clientY, type: type !== "all" ? type : undefined });
+              openCtx(e, { type: type !== "all" ? type : undefined });
             }}
           >
             <div style={{ padding: 8, borderBottom: "1px solid var(--line)" }}>
@@ -551,11 +550,8 @@ function VaultMain() {
                   className={cn("vault-item", selectedId === it.id && "active")}
                   onClick={() => select(it)}
                   onContextMenu={(e) => {
-                    e.preventDefault();
                     e.stopPropagation();
-                    setCtx({
-                      x: e.clientX,
-                      y: e.clientY,
+                    openCtx(e, {
                       type: type !== "all" ? type : undefined,
                       itemId: it.id,
                     });
@@ -785,7 +781,7 @@ function VaultMain() {
         <ContextMenu
           x={ctx.x}
           y={ctx.y}
-          onClose={() => setCtx(null)}
+          onClose={closeCtx}
           items={[
             {
               label: ctx.type

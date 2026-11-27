@@ -149,7 +149,7 @@ export function TooltipLayer() {
 export function Toasts() {
   const toasts = useApp((s) => s.toasts);
   const dismiss = useApp((s) => s.dismiss);
-  const icons = {
+  const icons: Record<string, React.ReactNode> = {
     success: <CheckCircle2 size={15} />,
     error: <AlertTriangle size={15} />,
     info: <Info size={15} />,
@@ -158,7 +158,7 @@ export function Toasts() {
     <div className="toasts">
       {toasts.map((t) => (
         <div key={t.id} className={`toast ${t.type}`} onClick={() => dismiss(t.id)}>
-          <span className="toast-ico">{(icons as any)[t.type] ?? icons.info}</span>
+          <span className="toast-ico">{icons[t.type] ?? icons.info}</span>
           <span className="toast-text">{t.text}</span>
           {t.action && (
             <button
@@ -1028,26 +1028,42 @@ export function Confirm({
   message: string;
   confirmText?: string;
   danger?: boolean;
-  onConfirm: () => void;
+  /** 支持异步：在 Promise 完成前保持弹窗与按钮忙碌态，避免重复提交 */
+  onConfirm: () => void | Promise<void>;
   onClose: () => void;
 }) {
+  const [busy, setBusy] = useState(false);
+
+  const run = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onConfirm();
+      onClose();
+    } catch {
+      // 失败时保持弹窗打开，具体错误由调用方提示
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <Modal
       title={title}
-      onClose={onClose}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
       footer={
         <>
-          <button className="btn" onClick={onClose}>
+          <button className="btn" onClick={onClose} disabled={busy}>
             取消
           </button>
           <button
             className={danger ? "btn danger" : "btn primary"}
-            onClick={() => {
-              onConfirm();
-              onClose();
-            }}
+            onClick={run}
+            disabled={busy}
           >
-            {confirmText}
+            {busy ? "处理中…" : confirmText}
           </button>
         </>
       }

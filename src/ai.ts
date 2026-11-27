@@ -43,11 +43,11 @@ export function newAiModelId(): string {
 export function parseAiModels(raw: string | undefined): AiModelConfig[] {
   if (!raw) return [];
   try {
-    const data = JSON.parse(raw);
+    const data: unknown = JSON.parse(raw);
     if (!Array.isArray(data)) return [];
     return data
-      .filter((m) => m && typeof m === "object")
-      .map((m: any) => ({
+      .filter((m): m is Record<string, unknown> => !!m && typeof m === "object")
+      .map((m) => ({
         id: typeof m.id === "string" && m.id ? m.id : newAiModelId(),
         name: String(m.name ?? "").trim(),
         base: String(m.base ?? "").trim(),

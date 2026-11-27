@@ -15,8 +15,15 @@ function toApiMessages(messages: StoredMessage[]) {
   });
 }
 
-function normalizeCalls(raw: any[]): OpenAiToolCall[] {
-  return (raw ?? []).map((c, i) => ({
+interface RawToolCall {
+  id?: unknown;
+  function?: { name?: unknown; arguments?: unknown };
+}
+
+/** 兼容 OpenAI 返回的各种 tool_calls 形态 */
+function normalizeCalls(raw: unknown): OpenAiToolCall[] {
+  const list = Array.isArray(raw) ? (raw as RawToolCall[]) : [];
+  return list.map((c, i) => ({
     id: typeof c?.id === "string" && c.id ? c.id : `call_${Date.now()}_${i}`,
     type: "function",
     function: {
@@ -29,7 +36,16 @@ function normalizeCalls(raw: any[]): OpenAiToolCall[] {
   }));
 }
 
-function parseCompletion(data: any): ChatResult {
+interface CompletionChoice {
+  message?: { content?: unknown; tool_calls?: unknown };
+  finish_reason?: string;
+}
+
+interface CompletionData {
+  choices?: CompletionChoice[];
+}
+
+function parseCompletion(data: CompletionData): ChatResult {
   const message = data?.choices?.[0]?.message ?? {};
   return {
     content: typeof message.content === "string" ? message.content : "",
@@ -56,15 +72,30 @@ async function proxyCompletion(
       `请求失败（${res.status}）${hint}${res.body ? `：${res.body.slice(0, 200)}` : ""}`,
     );
   }
-  let data: any;
+  let data: CompletionData;
   try {
-    data = JSON.parse(res.body);
+    data = JSON.parse(res.body) as CompletionData;
   } catch {
     throw new Error("接口返回了无法解析的内容，请检查接口地址是否为 OpenAI 兼容格式");
   }
   const result = parseCompletion(data);
   if (result.content) onDelta(result.content);
   return result;
+}
+
+interface StreamToolCallDelta {
+  index?: number;
+  id?: string;
+  function?: { name?: string; arguments?: string };
+}
+
+interface StreamChoice {
+  finish_reason?: string;
+  delta?: { content?: unknown; tool_calls?: StreamToolCallDelta[] };
+}
+
+interface StreamEvent {
+  choices?: StreamChoice[];
 }
 
 export async function streamChat(opts: {
@@ -117,7 +148,7 @@ export async function streamChat(opts: {
 
   const contentType = res.headers.get("content-type") ?? "";
   if (!contentType.includes("text/event-stream") || !res.body) {
-    const data = await res.json();
+    const data = (await res.json()) as CompletionData;
     return parseCompletion(data);
   }
 
@@ -131,9 +162,9 @@ export async function streamChat(opts: {
   const handleEvent = (payload: string) => {
     const data = payload.trim();
     if (!data || data === "[DONE]") return;
-    let json: any;
+    let json: StreamEvent;
     try {
-      json = JSON.parse(data);
+      json = JSON.parse(data) as StreamEvent;
     } catch {
       return;
     }

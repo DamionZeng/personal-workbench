@@ -2,12 +2,15 @@ use rusqlite::Connection;
 use std::path::Path;
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
-    let conn = Connection::open(path)?;
+    let mut conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
-    migrate(&conn)?;
+    migrate(&mut conn)?;
     Ok(conn)
 }
+
+/// 当前 schema 版本；每次新增迁移片段时 +1
+const SCHEMA_VERSION: i32 = 2;
 
 /// 为旧表补充新增字段
 fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> rusqlite::Result<()> {
@@ -25,7 +28,28 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, ddl: &str) -> rus
     Ok(())
 }
 
-fn migrate(conn: &Connection) -> rusqlite::Result<()> {    conn.execute_batch(
+/// 按 `PRAGMA user_version` 逐版本升级，整个升级过程放在一个事务里
+fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
+    let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version < SCHEMA_VERSION {
+        let tx = conn.transaction()?;
+        if version < 1 {
+            migrate_v1(&tx)?;
+        }
+        if version < 2 {
+            migrate_v2(&tx)?;
+        }
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
+    }
+    // 默认设置每轮都补齐，保证新增配置项在旧库上也能生效
+    seed_defaults(conn)?;
+    Ok(())
+}
+
+/// v1：基础表结构
+fn migrate_v1(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
         r#"
 CREATE TABLE IF NOT EXISTS settings(
   key TEXT PRIMARY KEY,
@@ -243,9 +267,11 @@ CREATE TABLE IF NOT EXISTS skill_files(
   PRIMARY KEY(skill_id, path)
 );
 "#,
-    )?;
+    )
+}
 
-    // 旧库补齐新增字段（图标、描述）
+/// v2：技能 / MCP 的图标与描述字段，并清理早期空 ID 的保险库记录
+fn migrate_v2(conn: &Connection) -> rusqlite::Result<()> {
     ensure_column(conn, "skills", "icon", "icon TEXT NOT NULL DEFAULT ''")?;
     ensure_column(
         conn,
@@ -254,7 +280,12 @@ CREATE TABLE IF NOT EXISTS skill_files(
         "description TEXT NOT NULL DEFAULT ''",
     )?;
     ensure_column(conn, "mcp_servers", "icon", "icon TEXT NOT NULL DEFAULT ''")?;
+    conn.execute("DELETE FROM vault_items WHERE id = ''", [])?;
+    Ok(())
+}
 
+/// 补齐默认设置项（INSERT OR IGNORE，不会覆盖用户已有值）
+fn seed_defaults(conn: &Connection) -> rusqlite::Result<()> {
     let defaults: Vec<(&str, &str)> = vec![
         ("theme", "system"),
         ("auto_lock_minutes", "10"),
@@ -285,13 +316,11 @@ CREATE TABLE IF NOT EXISTS skill_files(
             rusqlite::params![k, v],
         )?;
     }
-
-    // 清理早期版本写入的空 ID 保险库记录（无法再更新或解密关联数据）
-    conn.execute("DELETE FROM vault_items WHERE id = ''", [])?;
     Ok(())
 }
 
-pub fn get_setting(conn: &Connection, key: &str) -> Option<String> {    conn.query_row(
+pub fn get_setting(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row(
         "SELECT value FROM settings WHERE key = ?1",
         rusqlite::params![key],
         |r| r.get::<_, String>(0),

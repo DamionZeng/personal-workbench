@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { useApp } from "../store";
+import type { BackupSummary } from "../types";
 import { applyTheme } from "../store";
 import { resolveAiModel } from "../ai";
 import { AiServiceDrawer } from "../components/AiServiceDrawer";
@@ -90,7 +91,7 @@ export function SettingsPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [importPath, setImportPath] = useState("");
   const [importPw, setImportPw] = useState("");
-  const [importSummary, setImportSummary] = useState<any | null>(null);
+  const [importSummary, setImportSummary] = useState<BackupSummary | null>(null);
   const [importMode, setImportMode] = useState<"merge" | "overwrite">("merge");
   const [overwriteText, setOverwriteText] = useState("");
   const [importing, setImporting] = useState(false);

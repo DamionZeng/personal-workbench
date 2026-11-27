@@ -241,17 +241,195 @@ export interface Reminder {
   fired: boolean;
 }
 
+export interface SearchHit {
+  id: string;
+  title: string;
+  snippet?: string | null;
+  score?: number;
+  updated_at?: string;
+  tags?: string[];
+  type?: string;
+  date?: string;
+  created_at?: string;
+  real_title?: string | null;
+}
+
 export interface SearchResults {
-  tasks: any[];
-  notes: any[];
-  vault: any[];
-  expiry: any[];
-  clipboard: any[];
+  tasks: SearchHit[];
+  notes: SearchHit[];
+  vault: SearchHit[];
+  expiry: SearchHit[];
+  clipboard: SearchHit[];
   tags: { id: string; name: string }[];
   sheets: { id: string; title: string; snippet: string | null; row_count: number }[];
   files: { id: string; name: string; snippet: string | null; path: string; ext: string }[];
   vault_locked: boolean;
   vault_count: number;
+}
+
+/** 备忘的双链信息 */
+export interface NoteLinkOut {
+  title: string;
+  id: string | null;
+  exists: boolean;
+}
+
+export interface NoteBacklink {
+  id: string;
+  title: string;
+}
+
+export interface NoteLinks {
+  outgoing: NoteLinkOut[];
+  backlinks: NoteBacklink[];
+}
+
+/** 回收站条目 */
+export interface TrashEntry {
+  id: string;
+  title: string;
+  type: string;
+  type_label: string;
+  deleted_at: string;
+}
+
+export interface VaultRecentItem {
+  id: string;
+  title: string;
+  type: string;
+  updated_at: string;
+}
+
+/** 备份校验摘要 */
+export interface BackupSummary {
+  ok: boolean;
+  skills: number;
+  vault_items: number;
+  tasks: number;
+  notes: number;
+  expiry_items: number;
+}
+
+export interface BackupImportResult {
+  ok?: boolean;
+}
+
+/** 新建 / 更新 MCP 服务的提交结构 */
+export interface McpServerConfig {
+  id?: string;
+  name: string;
+  transport: "stdio" | "http";
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  url: string;
+  headers: Record<string, string>;
+  enabled: boolean;
+  auto_approve: boolean;
+  description: string;
+  logoUrl: string;
+}
+
+export interface McpConnectResult {
+  status: string;
+  tools: McpToolInfo[];
+  error?: string | null;
+}
+
+export interface ProcessInfo {
+  Id?: number;
+  ProcessName?: string;
+  MainWindowTitle?: string;
+}
+
+export interface SkillInstallResult {
+  id?: string;
+  slug?: string;
+  name: string;
+}
+
+export interface QuickCapturePayload {
+  kind: string;
+  title: string;
+  body: string;
+  priority: number;
+  due_date: string | null;
+  due_time: string | null;
+  tags: string[];
+}
+
+/* ---------- 插件市场 ---------- */
+
+export interface MarketRepository {
+  url?: string;
+}
+
+export interface MarketRuntimeArg {
+  value?: string;
+}
+
+export interface MarketEnvVar {
+  name?: string;
+  default?: string;
+}
+
+export interface MarketPackage {
+  registryType?: string;
+  runtimeHint?: string;
+  identifier?: string;
+  runtimeArguments?: MarketRuntimeArg[];
+  environmentVariables?: MarketEnvVar[];
+}
+
+export interface MarketRemote {
+  url?: string;
+  type?: string;
+}
+
+export interface MarketServerConfigEntry {
+  command?: string;
+  args?: string[];
+  url?: string;
+}
+
+export interface MarketServerConfig {
+  transport?: string;
+  mcpServers?: Record<string, MarketServerConfigEntry>;
+  parameters?: Record<string, { name?: string; in?: string }>;
+}
+
+export interface MarketMcpItem {
+  id?: string;
+  name?: string;
+  title?: string;
+  description?: string;
+  logoUrl?: string;
+  version?: string;
+  source?: string;
+  sourceUrl?: string;
+  downloads?: number;
+  views?: number;
+  author?: string;
+  categories?: string[];
+  repository?: MarketRepository;
+  readme?: string;
+  serverConfig?: MarketServerConfig[];
+  packages?: MarketPackage[];
+  remotes?: MarketRemote[];
+}
+
+export interface MarketSkillItem {
+  id?: string;
+  marketId?: string;
+  slug?: string;
+  name?: string;
+  description?: string;
+  logoUrl?: string;
+  author?: string;
+  category?: string;
+  installs?: number;
+  sourceUrl?: string;
+  source?: string;
 }
 
 export interface DashboardData {

@@ -16,6 +16,7 @@ import {
   StickyNote,
   Unlock,
 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { useApp } from "../store";
 import type { View } from "../types";
 
@@ -80,7 +81,7 @@ function AnalogClock() {
   );
 }
 
-const ITEMS: { key: View; label: string; icon: any }[] = [
+const ITEMS: { key: View; label: string; icon: LucideIcon }[] = [
   { key: "dashboard", label: "仪表盘", icon: LayoutDashboard },
   { key: "chat", label: "助手", icon: Bot },
   { key: "plugins", label: "插件", icon: Puzzle },

@@ -33,6 +33,7 @@ import { api } from "../api";
 import { useApp } from "../store";
 import type { DashboardData, Tag, View } from "../types";
 import { daysLabel, relativeTime, todayStr } from "../utils";
+import { useTaskReorder } from "../hooks";
 import { Empty, ErrorState } from "../components/Common";
 
 const COLS = 12;
@@ -333,11 +334,24 @@ export function Dashboard({ unread = 0 }: { unread?: number }) {
   const [menuFor, setMenuFor] = useState<CardId | null>(null);
   const [addingTask, setAddingTask] = useState(false);
   const [newTaskTitle, setNewTaskTitle] = useState("");
-  const [dragTaskId, setDragTaskId] = useState<string | null>(null);
-  const [overTaskId, setOverTaskId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState("");
   const [reloadNonce, setReloadNonce] = useState(0);
   const addTaskRef = useRef<HTMLInputElement>(null);
+
+  // 卡片拖拽与任务拖拽名字冲突，任务拖拽统一加 task 前缀
+  const {
+    dragId: taskDragId,
+    overId: taskOverId,
+    setDragId: setTaskDragId,
+    setOverId: setTaskOverId,
+    reset: resetTaskDrag,
+    drop: reorderTasks,
+  } = useTaskReorder<DashboardData["today_tasks"][number]>({
+    onError: (e) => {
+      toast(String(e), "error");
+      bump("tasks");
+    },
+  });
 
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
@@ -450,35 +464,13 @@ export function Dashboard({ unread = 0 }: { unread?: number }) {
     }
   };
 
-  const dropTask = async (targetId: string) => {
-    const source = dragTaskId;
-    setDragTaskId(null);
-    setOverTaskId(null);
-    if (!source || source === targetId || !data) return;
+  const dropTask = (targetId: string) => {
+    if (!data) return;
     const undone = data.today_tasks.filter((t) => t.status !== "done");
     const done = data.today_tasks.filter((t) => t.status === "done");
-    const from = undone.findIndex((t) => t.id === source);
-    const to = undone.findIndex((t) => t.id === targetId);
-    if (from < 0 || to < 0) return;
-    const next = [...undone];
-    const [moved] = next.splice(from, 1);
-    next.splice(to, 0, moved);
-    const idx = next.findIndex((t) => t.id === source);
-    const prev = next[idx - 1];
-    const after = next[idx + 1];
-    if (!prev && !after) return;
-    const sortOrder = !prev
-      ? after.sort_order - 1
-      : !after
-        ? prev.sort_order + 1
-        : (prev.sort_order + after.sort_order) / 2;
-    setData({ ...data, today_tasks: [...next, ...done] });
-    try {
-      await api.taskReorder(source, sortOrder);
-    } catch (e) {
-      toast(String(e), "error");
-      bump("tasks");
-    }
+    void reorderTasks(undone, targetId, (next) =>
+      setData({ ...data, today_tasks: [...next, ...done] }),
+    );
   };
 
   const startDrag = (id: CardId, mode: "move" | "resize") => (e: ReactPointerEvent) => {
@@ -926,30 +918,27 @@ export function Dashboard({ unread = 0 }: { unread?: number }) {
                   <div
                     key={t.id}
                     className={`mini-row${done ? " done" : ""}${
-                      overTaskId === t.id ? " drop-target" : ""
+                      taskOverId === t.id ? " drop-target" : ""
                     }`}
                     draggable={!done}
                     onDragStart={(e) => {
                       if (done) return;
-                      setDragTaskId(t.id);
+                      setTaskDragId(t.id);
                       e.dataTransfer.effectAllowed = "move";
                       e.dataTransfer.setData("text/plain", t.id);
                     }}
                     onDragOver={(e) => {
-                      if (done || !dragTaskId || dragTaskId === t.id) return;
+                      if (done || !taskDragId || taskDragId === t.id) return;
                       e.preventDefault();
                       e.dataTransfer.dropEffect = "move";
-                      if (overTaskId !== t.id) setOverTaskId(t.id);
+                      if (taskOverId !== t.id) setTaskOverId(t.id);
                     }}
-                    onDragLeave={() => setOverTaskId((cur) => (cur === t.id ? null : cur))}
+                    onDragLeave={() => setTaskOverId((cur) => (cur === t.id ? null : cur))}
                     onDrop={(e) => {
                       e.preventDefault();
                       dropTask(t.id);
                     }}
-                    onDragEnd={() => {
-                      setDragTaskId(null);
-                      setOverTaskId(null);
-                    }}
+                    onDragEnd={resetTaskDrag}
                     onClick={() => setFocusTaskId(t.id)}
                   >
                     <button
