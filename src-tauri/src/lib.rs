@@ -61,11 +61,43 @@ fn show_main(app: &tauri::AppHandle) {
     }
 }
 
-fn show_pet(app: &tauri::AppHandle) {
+fn present_pet(app: &tauri::AppHandle, focus: bool) {
     if let Some(w) = app.get_webview_window("pet") {
         let _ = w.show();
-        let _ = w.set_focus();
-        let _ = w.emit("pet-focus", ());
+        // show() 会按窗口标志重算样式，必须在显示后再标记为工具窗口
+        #[cfg(windows)]
+        mark_tool_window(&w);
+        let _ = w.set_skip_taskbar(true);
+        if focus {
+            let _ = w.set_focus();
+            let _ = w.emit("pet-focus", ());
+        }
+    }
+}
+
+fn show_pet(app: &tauri::AppHandle) {
+    present_pet(app, true);
+}
+
+#[tauri::command]
+fn pet_show(app: tauri::AppHandle) {
+    present_pet(&app, false);
+}
+
+/// 把窗口标记为工具窗口，彻底避免在任务栏生成按钮（Alt+Tab 中也不显示）
+#[cfg(windows)]
+fn mark_tool_window(window: &tauri::WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    };
+
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let ex_style =
+                (ex_style & !(WS_EX_APPWINDOW.0 as isize)) | WS_EX_TOOLWINDOW.0 as isize;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
+        }
     }
 }
 
@@ -301,6 +333,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            pet_show,
             api::vault::vault_status,
             api::vault::vault_init,
             api::vault::vault_unlock,

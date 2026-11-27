@@ -135,7 +135,7 @@ export function PetApp() {
             ),
           );
         }
-        if (alive) await win.show();
+        if (alive) await api.petShow();
       } catch {
         /* 非 Tauri 环境或权限不足时忽略 */
       }

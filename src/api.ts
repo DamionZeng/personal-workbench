@@ -188,6 +188,7 @@ export const api = {
   appInfo: () =>
     invoke<{ version: string; data_dir: string; db_path: string }>("app_info"),
   setAutostart: (enabled: boolean) => invoke("set_autostart", { enabled }),
+  petShow: () => invoke("pet_show"),
 
   // quick capture
   quickSave: (payload: any) => invoke<{ id: string; kind: string }>("quick_capture_save", { payload }),

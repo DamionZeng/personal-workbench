@@ -43,11 +43,6 @@
         "enable": true,
         "scope": ["$APPDATA/**", "$APPLOCALDATA/**"]
       }
-    },
-    "trayIcon": {
-      "iconPath": "icons/32x32.png",
-      "iconAsTemplate": false,
-      "menuOnLeftClick": false
     }
   },
   "bundle": {
