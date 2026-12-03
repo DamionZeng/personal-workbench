@@ -71,6 +71,8 @@ export class ContinuousVoiceController {
   private autoEndMs = 60_000;
   private briefChars = 40;
   private abort: AbortController | null = null;
+  /** ask_user 询问时，等待用户下一句话作为回答 */
+  private pendingAnswer: { resolve: (text: string) => void; timer: number } | null = null;
 
   constructor(host: VoiceHost) {
     this.host = host;
@@ -123,6 +125,7 @@ export class ContinuousVoiceController {
 
   stop(): void {
     this.setPhase("off");
+    this.resolvePendingAnswer("");
     if (this.timer) {
       window.clearInterval(this.timer);
       this.timer = 0;
@@ -158,6 +161,45 @@ export class ContinuousVoiceController {
     this.voicedTicks = 0;
     this.starting = false;
     this.disposed = true;
+  }
+
+  /**
+   * 供 Agent 的 ask_user 使用：播报问题后进入聆听，把用户下一句话作为回答返回。
+   * 超时或用户结束对话时返回空字符串。
+   */
+  async captureAnswer(question: string): Promise<string> {
+    if (this.phase === "off" || this.pendingAnswer) return "";
+    let settings: Record<string, string> = {};
+    try {
+      settings = await this.host.getSettings();
+    } catch {
+      settings = {};
+    }
+    try {
+      this.host.onSay(question, "");
+      await this.speak(question, settings);
+    } catch {
+      /* 播报失败仍然可以聆听 */
+    }
+    if (this.isOff()) return "";
+    this.resumeListening();
+    return new Promise<string>((resolve) => {
+      const timer = window.setTimeout(
+        () => this.resolvePendingAnswer(""),
+        Math.min(this.autoEndMs, 30_000),
+      );
+      this.pendingAnswer = { resolve, timer };
+    });
+  }
+
+  private resolvePendingAnswer(text: string) {
+    const pending = this.pendingAnswer;
+    if (!pending) return;
+    this.pendingAnswer = null;
+    window.clearTimeout(pending.timer);
+    // 回答后回到工作态，避免误开新一轮任务
+    if (this.phase !== "off") this.setPhase("working");
+    pending.resolve(text);
   }
 
   private async openMic(): Promise<void> {
@@ -341,6 +383,12 @@ export class ContinuousVoiceController {
       this.resumeListening();
       return;
     }
+    // ask_user 询问期间，下一句话作为回答，不开启新的任务
+    if (this.pendingAnswer) {
+      this.resolvePendingAnswer(clean);
+      this.setPhase("working");
+      return;
+    }
     if (END_RE.test(clean)) {
       await this.sayAndStop("好，结束");
       return;
@@ -431,6 +479,10 @@ export class ContinuousVoiceController {
 
   private async autoEnd(): Promise<void> {
     if (this.phase !== "listening") return;
+    if (this.pendingAnswer) {
+      this.resolvePendingAnswer("");
+      return;
+    }
     await this.sayAndStop("好，先到这里");
   }
 

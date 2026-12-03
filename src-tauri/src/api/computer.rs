@@ -237,3 +237,125 @@ pub fn computer_run_shell(command: String, cwd: Option<String>) -> Result<Value,
         "stderr": clip(stderr, MAX_OUTPUT),
     }))
 }
+
+/// 简单的通配符匹配：支持 * 与 ?
+fn wildcard_match(name: &str, pattern: &str) -> bool {
+    let n: Vec<char> = name.to_lowercase().chars().collect();
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let mut dp = vec![vec![false; n.len() + 1]; p.len() + 1];
+    dp[0][0] = true;
+    for i in 0..p.len() {
+        if p[i] == '*' {
+            dp[i + 1][0] = dp[i][0];
+        }
+        for j in 0..n.len() {
+            dp[i + 1][j + 1] = match p[i] {
+                '*' => dp[i][j + 1] || dp[i + 1][j],
+                '?' => dp[i][j],
+                c => dp[i][j] && c == n[j],
+            };
+        }
+    }
+    dp[p.len()][n.len()]
+}
+
+/// 受限的文件搜索：只在用户给定目录内按文件名匹配，拒绝盘符根和系统敏感目录。
+#[tauri::command(async)]
+pub fn file_search(scope: String, pattern: String, limit: Option<usize>) -> Result<Value, String> {
+    let raw_scope = scope.trim();
+    if raw_scope.is_empty() {
+        return Err("请提供要搜索的目录".to_string());
+    }
+    let path = Path::new(raw_scope);
+    if !path.is_dir() {
+        return Err("目录不存在或不可访问".to_string());
+    }
+    let lower = raw_scope.to_lowercase().replace('/', "\\");
+    let forbidden = [
+        "\\appdata\\",
+        "\\appdata",
+        "\\users\\public",
+        "\\windows\\system32",
+        "\\$recycle.bin",
+    ];
+    if forbidden.iter().any(|k| lower.contains(k)) {
+        return Err("出于安全考虑，禁止递归扫描 AppData 或系统目录".to_string());
+    }
+    // 盘符根（如 C:\）与用户目录根本身不允许递归扫描
+    if path.parent().is_none() {
+        return Err("出于安全考虑，禁止从盘符根目录开始递归搜索".to_string());
+    }
+    if let Some(home) = dirs_home() {
+        let h = home.to_lowercase().replace('/', "\\");
+        if lower == h || lower == format!("{}\\", h) {
+            return Err("出于安全考虑，禁止从用户目录根部递归搜索".to_string());
+        }
+    }
+
+    let max = limit.unwrap_or(30).clamp(1, 100);
+    let mut files: Vec<Value> = Vec::new();
+    let mut visited = 0usize;
+    let mut truncated = false;
+    let mut stack: Vec<(std::path::PathBuf, usize)> = vec![(path.to_path_buf(), 0)];
+
+    while let Some((dir, depth)) = stack.pop() {
+        if files.len() >= max || depth > 6 || visited > 20_000 {
+            truncated = true;
+            break;
+        }
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited > 20_000 {
+                truncated = true;
+                break;
+            }
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            let file_type = match entry.file_type() {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            let matched = if pattern.contains('*') || pattern.contains('?') {
+                wildcard_match(&file_name, &pattern)
+            } else {
+                file_name.to_lowercase().contains(&pattern.to_lowercase())
+            };
+            if matched {
+                let meta = entry.metadata().ok();
+                files.push(json!({
+                    "path": plain_path(&entry.path()),
+                    "name": file_name,
+                    "is_dir": file_type.is_dir(),
+                    "size": meta.map(|m| m.len()).unwrap_or(0),
+                }));
+                if files.len() >= max {
+                    truncated = true;
+                    break;
+                }
+            }
+            if file_type.is_dir() {
+                stack.push((entry.path(), depth + 1));
+            }
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "scope": plain_path(path),
+        "pattern": pattern,
+        "count": files.len(),
+        "truncated": truncated,
+        "files": files,
+    }))
+}
+
+fn dirs_home() -> Option<String> {
+    std::env::var("USERPROFILE").ok().or_else(|| {
+        let drive = std::env::var("HOMEDRIVE").ok()?;
+        let path = std::env::var("HOMEPATH").ok()?;
+        Some(format!("{}{}", drive, path))
+    })
+}

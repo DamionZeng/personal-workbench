@@ -331,6 +331,15 @@ export const api = {
       "computer_run_shell",
       { command, cwd: cwd ?? null },
     ),
+  fileSearch: (scope: string, pattern: string, limit?: number) =>
+    invoke<{
+      ok: boolean;
+      scope: string;
+      pattern: string;
+      count: number;
+      truncated: boolean;
+      files: { path: string; name: string; is_dir: boolean; size: number }[];
+    }>("file_search", { scope, pattern, limit: limit ?? 30 }),
   llmChat: (url: string, key: string, body: string) =>
     invoke<{ ok: boolean; status: number; body: string }>("llm_chat", {
       url,

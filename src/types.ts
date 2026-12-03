@@ -22,6 +22,8 @@ export interface McpToolInfo {
   name: string;
   description?: string;
   inputSchema?: Record<string, unknown>;
+  /** MCP 服务声明的只读提示（部分服务会返回） */
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }
 
 export interface McpServerRow {

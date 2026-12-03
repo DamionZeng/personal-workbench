@@ -16,6 +16,7 @@ import { ContinuousVoiceController, type VoicePhase } from "../voice/controller"
 import { buildSystemPrompt } from "../agent/prompt";
 import { loadAgentExtensions } from "../agent/extensions";
 import { runAgent } from "../agent/runtime";
+import type { AskRequest } from "../agent/types";
 import { agentSessionStore } from "../agent/session";
 import {
   detectSlash,
@@ -96,6 +97,8 @@ type Phase = "idle" | "recording" | "transcribing" | "working";
 interface Bubble {
   text: string;
   error?: boolean;
+  options?: { label: string; value: string }[];
+  onPick?: (value: string) => void;
 }
 
 export function PetApp() {
@@ -126,6 +129,9 @@ export function PetApp() {
   const runTurnRef = useRef<
     (text: string, signal: AbortSignal) => Promise<{ answer: string; denied: boolean }>
   >(async () => ({ answer: "", denied: false }));
+  /** 非语音模式下，等待用户点击气泡里的选项 */
+  const askResolveRef = useRef<((values: string[]) => void) | null>(null);
+  const askTimerRef = useRef(0);
 
   // 输入框输入 / 时，简要列出已安装的技能与 MCP
   const slashItems = useSlashItems(!!slash);
@@ -377,6 +383,8 @@ export function PetApp() {
           model,
           signal: local.signal,
           tools: extension?.tools,
+          voiceMode: !!opts.voiceMode,
+          sessionId,
           turnMeta: snapshotId ? { snapshot: snapshotId } : undefined,
           callbacks: {
             onDelta: () => undefined,
@@ -399,11 +407,56 @@ export function PetApp() {
             },
             // 桌宠没有审批界面：危险操作一律拒绝，需要时到主窗口处理
             onApproval: async () => false,
+            onAsk: async (request: AskRequest) => {
+              if (opts.voiceMode) {
+                const ctrl = voiceCtrlRef.current;
+                if (!ctrl) return [];
+                const speech = [
+                  request.question,
+                  request.options.length
+                    ? `可选：${request.options.map((o) => o.label).join("、")}`
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join("。");
+                const said = await ctrl.captureAnswer(speech);
+                return said.trim() ? [said.trim()] : [];
+              }
+              return new Promise<string[]>((resolve) => {
+                askResolveRef.current = resolve;
+                window.clearTimeout(askTimerRef.current);
+                askTimerRef.current = window.setTimeout(() => {
+                  if (askResolveRef.current !== resolve) return;
+                  askResolveRef.current = null;
+                  setBubble({ text: "等待选择超时，可以先打开 robo 对话继续。" });
+                  resolve([]);
+                }, 60_000);
+                setCompose(false);
+                setBubble({
+                  text: request.question,
+                  options: request.options.map((o) => ({
+                    label: o.label,
+                    value: o.value ?? o.label,
+                  })),
+                  onPick: (value) => {
+                    window.clearTimeout(askTimerRef.current);
+                    askResolveRef.current = null;
+                    setBubble(null);
+                    resolve([value]);
+                  },
+                });
+              });
+            },
           },
         });
         emit("data-changed").catch(() => undefined);
         return { answer, denied };
       } finally {
+        window.clearTimeout(askTimerRef.current);
+        if (askResolveRef.current) {
+          askResolveRef.current([]);
+          askResolveRef.current = null;
+        }
         if (abortRef.current === local) abortRef.current = null;
         runSessionRef.current = "";
         emit("pet-run", { sessionId, running: false }).catch(() => undefined);
@@ -768,15 +821,38 @@ export function PetApp() {
         >
           <div className="pet-bubble-head">
             <span className="pet-bubble-dot" />
-            {bubble.error ? "robo 遇到问题" : voiceSay ? "robo 说" : "robo 完成了"}
+            {bubble.error
+              ? "robo 遇到问题"
+              : bubble.options?.length
+                ? "robo 想确认"
+                : voiceSay
+                  ? "robo 说"
+                  : "robo 完成了"}
           </div>
           <div className="pet-bubble-text">{bubble.text}</div>
+          {bubble.options?.length ? (
+            <div className="pet-bubble-options">
+              {bubble.options.map((opt) => (
+                <button
+                  key={opt.value}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    bubble.onPick?.(opt.value);
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
           <div className="pet-bubble-hint">
-            {bubble.error
-              ? "点击打开 robo 对话或检查 AI 服务配置"
-              : voiceSay || voicePhase !== "off"
-                ? "详情已写入 robo 会话，点击查看"
-                : "点击查看完整对话"}
+            {bubble.options?.length
+              ? "点一个选项继续，或打开 robo 对话补充"
+              : bubble.error
+                ? "点击打开 robo 对话或检查 AI 服务配置"
+                : voiceSay || voicePhase !== "off"
+                  ? "详情已写入 robo 会话，点击查看"
+                  : "点击查看完整对话"}
           </div>
           <button
             className="pet-bubble-close"

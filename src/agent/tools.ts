@@ -2,7 +2,7 @@ import { api } from "../api";
 import { useApp } from "../store";
 import type { DataDomain } from "../store";
 import type { Task } from "../types";
-import type { ToolSpec } from "./types";
+import type { AskOption, PlanTodo, ToolSpec } from "./types";
 
 /** 写操作后只刷新受影响的数据域 */
 const bump = (domain: DataDomain | DataDomain[]) => useApp.getState().bump(domain);
@@ -59,6 +59,214 @@ function slimNote(n: NoteLike) {
 }
 
 export const TOOLS: ToolSpec[] = [
+  {
+    name: "ask_user",
+    description:
+      "向用户提出一个澄清问题并给出可选项。当你不确定用户指的是哪个对象、范围或执行方式时使用，一次只问一个问题。",
+    whenToUse:
+      "需求有歧义（例如“查一下 MCP 格式”可能指表里内容或本地文件）、缺少关键参数、或需要在多个方案间取舍时。",
+    whenNotToUse: "信息已经足够、用户已明确指定对象或方式时；不要为了确认而确认。",
+    parameters: obj(
+      {
+        question: { type: "string", description: "要问用户的问题，一句话" },
+        options: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              label: { type: "string", description: "选项文案，尽量简短" },
+              description: { type: "string", description: "可选的补充说明" },
+              value: { type: "string", description: "回传给模型的值，缺省用 label" },
+            },
+            required: ["label"],
+          },
+        },
+        allow_multiple: { type: "boolean", description: "是否允许多选，默认否" },
+        allow_custom: { type: "boolean", description: "是否允许用户自行输入，默认是" },
+        context: { type: "string", description: "为什么需要询问，可省略" },
+      },
+      ["question", "options"],
+    ),
+    risk: "safe",
+    readOnly: true,
+    parallelSafe: false,
+    summarize: (a) => `询问用户：${str(a.question).slice(0, 40)}`,
+    run: async (a, ctx) => {
+      if (!ctx) throw new Error("当前环境不支持询问用户");
+      const mapped = (Array.isArray(a.options) ? a.options : []).map(
+        (raw): AskOption | null => {
+          const item = (raw ?? {}) as Record<string, unknown>;
+          const label = str(item.label).trim();
+          if (!label) return null;
+          const value = str(item.value).trim() || label;
+          const description = str(item.description).trim();
+          return description ? { label, value, description } : { label, value };
+        },
+      );
+      const options = mapped.filter((x): x is AskOption => x !== null);
+      if (!options.length) throw new Error("ask_user 至少需要一个选项");
+      const selected = await ctx.ask({
+        question: str(a.question),
+        options,
+        allowMultiple: a.allow_multiple === true,
+        allowCustom: a.allow_custom !== false,
+        context: str(a.context) || undefined,
+      });
+      return {
+        ok: true,
+        summary: selected.length ? `用户选择：${selected.join("、")}` : "用户未选择",
+        data: { selected },
+      };
+    },
+  },
+  {
+    name: "plan_tasks",
+    description:
+      "为当前这一轮任务维护内部 Todo（不会写入用户的任务清单）。复杂任务开始前调用一次，之后可更新状态。",
+    whenToUse: "任务需要 3 个以上步骤，或需要让用户看到执行计划时。",
+    whenNotToUse: "简单查询不需要计划；不要用它创建用户可见的任务。",
+    parameters: obj(
+      {
+        todos: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              status: { type: "string", enum: ["pending", "running", "done"] },
+            },
+            required: ["title"],
+          },
+        },
+      },
+      ["todos"],
+    ),
+    risk: "safe",
+    readOnly: true,
+    parallelSafe: false,
+    summarize: (a) => `更新计划：${Array.isArray(a.todos) ? a.todos.length : 0} 项`,
+    run: async (a, ctx) => {
+      const raw = Array.isArray(a.todos) ? a.todos : [];
+      const todos: PlanTodo[] = raw
+        .map((item, i) => {
+          const o = (item ?? {}) as Record<string, unknown>;
+          const title = str(o.title).trim();
+          if (!title) return null;
+          const status =
+            o.status === "running" || o.status === "done" ? o.status : "pending";
+          return { id: `todo_${i + 1}`, title, status };
+        })
+        .filter((x): x is PlanTodo => !!x);
+      ctx?.plan(todos);
+      return {
+        ok: true,
+        summary: `已更新计划（${todos.filter((t) => t.status === "done").length}/${todos.length} 完成）`,
+        data: { todos },
+      };
+    },
+  },
+  {
+    name: "find_in_sheets",
+    description:
+      "在表格中一次查找内容：返回命中的表格、列名、命中行 id 与整行摘要。优先用它替代“搜索表格 + 读取整表”的组合。",
+    whenToUse: "用户问表格里的格式、字段、某条记录或配置内容时。",
+    whenNotToUse:
+      "用户明确要找本地文件、安装目录或磁盘上的配置时；此时用 file_search。不要为了验证再读取整张表。",
+    parameters: obj(
+      {
+        query: { type: "string", description: "要查找的关键词" },
+        max_tables: { type: "number", description: "最多返回几个表格，默认 5" },
+        max_rows: { type: "number", description: "每个表格最多返回几行，默认 8" },
+      },
+      ["query"],
+    ),
+    risk: "safe",
+    readOnly: true,
+    resultBudget: 8_000,
+    summarize: (a) => `在表格中查找「${str(a.query)}」`,
+    run: async (a) => {
+      const query = str(a.query).trim();
+      const lower = query.toLowerCase();
+      const maxTables = Math.min(Math.max(num(a.max_tables, 5), 1), 10);
+      const maxRows = Math.min(Math.max(num(a.max_rows, 8), 1), 20);
+      const tables = await api.sheetSearch(query);
+      const out: Record<string, unknown>[] = [];
+      let totalHits = 0;
+      for (const table of tables.slice(0, maxTables)) {
+        const payload = await api.sheetGet(table.id);
+        const columns = payload.table.columns.map((c) => c.name);
+        const hits = payload.rows
+          .filter((row) =>
+            Object.values(row.cells ?? {}).some((v) =>
+              String(v ?? "").toLowerCase().includes(lower),
+            ),
+          )
+          .slice(0, maxRows)
+          .map((row) => ({
+            row_id: row.id,
+            cells: row.cells,
+            summary: columns
+              .map((name, i) => {
+                const key = payload.table.columns[i]?.key ?? name;
+                const value = String(row.cells?.[key] ?? "").trim();
+                return value ? `${name}=${value}` : "";
+              })
+              .filter(Boolean)
+              .join(" | "),
+          }));
+        totalHits += hits.length;
+        out.push({
+          table_id: table.id,
+          title: table.title,
+          columns,
+          hit_count: hits.length,
+          rows: hits,
+        });
+      }
+      return { query, table_count: tables.length, total_hits: totalHits, tables: out };
+    },
+  },
+  {
+    name: "file_search",
+    description:
+      "查找本地文件。scope 省略时只搜索工作台已索引的文件；提供 scope 时只在指定目录内按文件名匹配，禁止扫描盘符根、AppData、UserProfile。",
+    whenToUse: "用户明确要求找本地文件、安装目录或磁盘上的文件时。",
+    whenNotToUse: "只是查表格里的内容时；用 find_in_sheets，不要用本工具或 shell 扫盘。",
+    parameters: obj(
+      {
+        pattern: { type: "string", description: "文件名关键词或通配符，如 mcp.json 或 *.json" },
+        scope: { type: "string", description: "可选：要搜索的目录" },
+        limit: { type: "number", description: "最多返回条数，默认 30" },
+      },
+      ["pattern"],
+    ),
+    risk: "safe",
+    readOnly: true,
+    resultBudget: 6_000,
+    summarize: (a) => `查找文件「${str(a.pattern)}」`,
+    run: async (a) => {
+      const pattern = str(a.pattern).trim();
+      const limit = Math.min(Math.max(num(a.limit, 30), 1), 100);
+      const scope = str(a.scope).trim();
+      if (!scope) {
+        const list = await api.fileList(pattern);
+        return {
+          scope: "文件索引",
+          pattern,
+          count: list.length,
+          files: list.slice(0, limit).map((f) => ({
+            id: f.id,
+            name: f.name,
+            path: f.path,
+            exists: f.exists,
+          })),
+        };
+      }
+      const result = await api.fileSearch(scope, pattern, limit);
+      return result;
+    },
+  },
+
   {
     name: "get_overview",
     description: "获取工作台概览：待办/逾期任务、数据统计、今日任务、最近备忘、未读提醒数。",
@@ -126,7 +334,7 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: "create_task",
-    description: "新建任务。只有 title 必填；日期用 YYYY-MM-DD，时间用 HH:mm。",
+    description: "新建单条任务。只有 title 必填；日期用 YYYY-MM-DD，时间用 HH:mm。创建多条时请改用 create_tasks。",
     parameters: obj(
       {
         title: { type: "string" },
@@ -149,6 +357,71 @@ export const TOOLS: ToolSpec[] = [
         priority: num(a.priority),
         tags: strList(a.tags),
       }),
+  },
+  {
+    name: "create_tasks",
+    description:
+      "批量新建任务。一次传入 tasks 数组，适合“连续 N 天每天一条”这类批量场景；不要逐条调用 create_task。",
+    whenToUse: "需要创建 2 条及以上任务时（如 21 天练习计划、批量待办）。",
+    whenNotToUse: "只创建一条任务时用 create_task。",
+    parameters: obj(
+      {
+        tasks: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              notes: { type: "string" },
+              due_date: { type: ["string", "null"] },
+              due_time: { type: ["string", "null"] },
+              priority: { type: "number" },
+              tags: { type: "array", items: { type: "string" } },
+            },
+            required: ["title"],
+          },
+        },
+      },
+      ["tasks"],
+    ),
+    risk: "write",
+    resultBudget: 2_000,
+    summarize: (a) =>
+      `批量新建任务${Array.isArray(a.tasks) ? `（${a.tasks.length} 条）` : ""}`,
+    run: async (a) => {
+      const rows = Array.isArray(a.tasks) ? a.tasks : [];
+      if (!rows.length) throw new Error("tasks 不能为空");
+      if (rows.length > 100) throw new Error("单次最多创建 100 条任务");
+      const created: Task[] = [];
+      for (const raw of rows) {
+        const item = (raw ?? {}) as Record<string, unknown>;
+        const title = str(item.title).trim();
+        if (!title) continue;
+        created.push(
+          await api.taskCreate({
+            title,
+            notes: str(item.notes),
+            due_date: (item.due_date as string | null) ?? null,
+            due_time: (item.due_time as string | null) ?? null,
+            priority: num(item.priority),
+            tags: strList(item.tags),
+          }),
+        );
+      }
+      return {
+        ok: true,
+        summary: `已创建 ${created.length} 条任务`,
+        data: {
+          count: created.length,
+          tasks: created.map((t) => ({
+            id: t.id,
+            title: t.title,
+            due_date: t.due_date,
+            due_time: t.due_time,
+          })),
+        },
+      };
+    },
   },
   {
     name: "update_task",
@@ -437,9 +710,11 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: "search_sheets",
-    description: "在表格内容中搜索，返回匹配的表格与命中单元格。",
+    description:
+      "在表格内容中搜索，只返回匹配的表格列表。优先使用 find_in_sheets，它能一次返回命中行与列名。",
     parameters: obj({ query: { type: "string" } }, ["query"]),
     risk: "safe",
+    readOnly: true,
     summarize: (a) => `搜索表格「${str(a.query)}」`,
     run: async (a) => api.sheetSearch(str(a.query)),
   },
@@ -573,12 +848,17 @@ export const TOOLS: ToolSpec[] = [
   },
   {
     name: "run_shell",
-    description: "在 PowerShell 中执行命令并返回输出。禁止提权与破坏性命令，超时 30 秒。",
+    description:
+      "在 PowerShell 中执行命令并返回输出。仅用于用户明确要求的命令；查找文件请用 file_search，查表格请用 find_in_sheets。禁止提权与破坏性命令，超时 30 秒。",
+    whenToUse: "用户明确说“用命令行/PowerShell/执行命令”时。",
+    whenNotToUse:
+      "只是查表格、找文件、看任务或备忘时；有专用工具时不要用 shell。不要用 shell 递归扫描 AppData、UserProfile 或整个磁盘。",
     parameters: obj(
       { command: { type: "string" }, cwd: { type: "string" } },
       ["command"],
     ),
     risk: "dangerous",
+    resultBudget: 6_000,
     summarize: (a) => `执行命令：${str(a.command).slice(0, 60)}`,
     run: async (a) => api.computerRunShell(str(a.command), str(a.cwd) || undefined),
   },

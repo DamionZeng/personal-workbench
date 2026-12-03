@@ -1,7 +1,23 @@
 import { api } from "../api";
 import type { AiModelConfig } from "../ai";
 import type { ChatResult, OpenAiToolCall, StoredMessage } from "./types";
-import type { ToolSpec } from "./types";
+import type { ToolSpec, TokenUsage } from "./types";
+
+interface UsageRaw {
+  prompt_tokens?: unknown;
+  completion_tokens?: unknown;
+  total_tokens?: unknown;
+}
+
+function parseUsage(raw: unknown): TokenUsage | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const u = raw as UsageRaw;
+  const prompt = typeof u.prompt_tokens === "number" ? u.prompt_tokens : 0;
+  const completion = typeof u.completion_tokens === "number" ? u.completion_tokens : 0;
+  const total = typeof u.total_tokens === "number" ? u.total_tokens : prompt + completion;
+  if (!total) return undefined;
+  return { promptTokens: prompt, completionTokens: completion, totalTokens: total };
+}
 
 function toApiMessages(messages: StoredMessage[]) {
   return messages.map((m) => {
@@ -43,6 +59,7 @@ interface CompletionChoice {
 
 interface CompletionData {
   choices?: CompletionChoice[];
+  usage?: unknown;
 }
 
 function parseCompletion(data: CompletionData): ChatResult {
@@ -51,6 +68,7 @@ function parseCompletion(data: CompletionData): ChatResult {
     content: typeof message.content === "string" ? message.content : "",
     toolCalls: normalizeCalls(message.tool_calls),
     finishReason: data?.choices?.[0]?.finish_reason,
+    usage: parseUsage(data?.usage),
   };
 }
 
@@ -96,28 +114,49 @@ interface StreamChoice {
 
 interface StreamEvent {
   choices?: StreamChoice[];
+  usage?: unknown;
 }
 
-export async function streamChat(opts: {
+export interface StreamChatOptions {
   model: AiModelConfig;
   messages: StoredMessage[];
   tools: ToolSpec[];
   signal: AbortSignal;
   onDelta: (text: string) => void;
-}): Promise<ChatResult> {
+  /** 输出上限，用于分类等短调用 */
+  maxTokens?: number;
+  temperature?: number;
+  /** 模型支持时允许一次返回多个工具调用 */
+  parallelToolCalls?: boolean;
+  /** 无工具可用的场景可设为 "none" */
+  toolChoice?: "auto" | "none";
+}
+
+export async function streamChat(opts: StreamChatOptions): Promise<ChatResult> {
   const base = (opts.model.base ?? "").replace(/\/+$/, "");
   const url = `${base}/chat/completions`;
   const key = opts.model.key.trim();
-  const request = {
+  const request: Record<string, unknown> = {
     model: opts.model.model,
     messages: toApiMessages(opts.messages),
-    tools: opts.tools.map((t) => ({
+  };
+  if (opts.tools.length > 0) {
+    request.tools = opts.tools.map((t) => ({
       type: "function",
       function: { name: t.name, description: t.description, parameters: t.parameters },
-    })),
-    tool_choice: "auto",
-  };
-  const payload = JSON.stringify({ ...request, stream: true });
+    }));
+    request.tool_choice = opts.toolChoice ?? "auto";
+  }
+  if (typeof opts.maxTokens === "number") request.max_tokens = opts.maxTokens;
+  if (typeof opts.temperature === "number") request.temperature = opts.temperature;
+  if (opts.parallelToolCalls !== undefined && opts.tools.length > 0) {
+    request.parallel_tool_calls = opts.parallelToolCalls;
+  }
+  const payload = JSON.stringify({
+    ...request,
+    stream: true,
+    stream_options: { include_usage: true },
+  });
   const payloadPlain = JSON.stringify({ ...request, stream: false });
 
   let res: Response;
@@ -157,6 +196,7 @@ export async function streamChat(opts: {
   let buffer = "";
   let content = "";
   let finishReason: string | undefined;
+  let usage: TokenUsage | undefined;
   const calls: { id?: string; name?: string; args: string }[] = [];
 
   const handleEvent = (payload: string) => {
@@ -168,6 +208,8 @@ export async function streamChat(opts: {
     } catch {
       return;
     }
+    const parsedUsage = parseUsage(json?.usage);
+    if (parsedUsage) usage = parsedUsage;
     const choice = json?.choices?.[0];
     if (!choice) return;
     if (choice.finish_reason) finishReason = choice.finish_reason;
@@ -223,5 +265,5 @@ export async function streamChat(opts: {
       function: { name: c.name as string, arguments: c.args || "{}" },
     }));
 
-  return { content, toolCalls, finishReason };
+  return { content, toolCalls, finishReason, usage };
 }

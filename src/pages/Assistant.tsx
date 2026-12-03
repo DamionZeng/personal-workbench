@@ -16,15 +16,21 @@ import {
   transcribeAudio,
 } from "../ai";
 import type { AgentSessionRow } from "../types";
-import type { StoredMessage, ToolRun } from "../agent/types";
+import type { AskRequest, PlanTodo, StoredMessage, TaskClass, ToolRun } from "../agent/types";
 import { buildSystemPrompt } from "../agent/prompt";
 import { loadAgentExtensions } from "../agent/extensions";
-import { runAgent, setToolAlwaysAllowed } from "../agent/runtime";
+import {
+  runAgent,
+  setCommandAlwaysAllowed,
+  setToolAlwaysAllowed,
+} from "../agent/runtime";
+import { policyLabel } from "../agent/policy";
 import { agentSessionStore } from "../agent/session";
 import { runningSessions } from "../agent/running";
 import { streamStore } from "../agent/stream";
 import { AgentActivity } from "../components/AgentActivity";
 import { AgentApproval } from "../components/AgentApproval";
+import { AgentAsk } from "../components/AgentAsk";
 import { Confirm } from "../components/Common";
 import { Markdown } from "../components/Markdown";
 import { StreamingBubble } from "./assistant/StreamingBubble";
@@ -81,6 +87,18 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
   const [approval, setApproval] = useState<{
     run: ToolRun;
     resolve: (ok: boolean) => void;
+  } | null>(null);
+  const [ask, setAsk] = useState<{
+    request: AskRequest;
+    resolve: (values: string[]) => void;
+  } | null>(null);
+  const [runMeta, setRunMeta] = useState<{
+    taskClass: TaskClass;
+    steps: number;
+    maxSteps: number;
+    toolCalls: number;
+    maxToolCalls: number;
+    plan: PlanTodo[];
   } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
@@ -359,7 +377,7 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
   useEffect(() => {
     const el = listRef.current;
     if (el && pinnedRef.current) el.scrollTop = el.scrollHeight;
-  }, [messages, busy, approval]);
+  }, [messages, busy, approval, ask]);
 
   const newSession = async (): Promise<string | null> => {
     try {
@@ -478,6 +496,8 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
     setError("");
     setInput("");
     setPicked([]);
+    setAsk(null);
+    setRunMeta(null);
     pinnedRef.current = true;
 
     // 本轮开始前做快照，便于整轮回退（失败时不阻断对话）
@@ -529,6 +549,30 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
             new Promise<boolean>((resolve) => {
               setApproval({ run, resolve });
             }),
+          onAsk: (request) =>
+            new Promise<string[]>((resolve) => {
+              setAsk({ request, resolve });
+            }),
+          onEvent: (event) => {
+            if (event.type === "run_started") {
+              setRunMeta({
+                taskClass: event.taskClass,
+                steps: 0,
+                maxSteps: event.policy.maxSteps,
+                toolCalls: 0,
+                maxToolCalls: event.policy.maxToolCalls,
+                plan: [],
+              });
+            } else if (event.type === "plan_updated") {
+              setRunMeta((prev) => (prev ? { ...prev, plan: event.todos } : prev));
+            } else if (event.type === "run_finished") {
+              setRunMeta((prev) =>
+                prev
+                  ? { ...prev, steps: event.steps, toolCalls: event.toolCalls }
+                  : prev,
+              );
+            }
+          },
         },
       });
     } catch (e) {
@@ -541,6 +585,7 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
       setBusy(false);
       resetStream();
       setApproval(null);
+      setAsk(null);
       agentSessionStore.list().then(setSessions).catch(() => undefined);
       inputRef.current?.focus();
     }
@@ -554,6 +599,11 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
         const cur = approval;
         setApproval(null);
         cur.resolve(false);
+      }
+      if (ask) {
+        const cur = ask;
+        setAsk(null);
+        cur.resolve([]);
       }
       toast("已停止", "info");
       return;
@@ -668,10 +718,24 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
 
   const decide = (allow: boolean, always: boolean) => {
     if (!approval) return;
-    if (allow && always) setToolAlwaysAllowed(approval.run.name);
+    if (allow && always && approval.run.risk !== "dangerous") {
+      setToolAlwaysAllowed(approval.run.name);
+      if (approval.run.name === "run_shell") {
+        setCommandAlwaysAllowed(
+          String(approval.run.args?.command ?? ""),
+          approval.run.args?.cwd as string | undefined,
+        );
+      }
+    }
     const cur = approval;
     setApproval(null);
     cur.resolve(allow);
+  };
+
+  const decideAsk = (values: string[]) => {
+    const cur = ask;
+    setAsk(null);
+    cur?.resolve(values);
   };
 
   const copyMessage = async (text: string) => {
@@ -754,13 +818,15 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
   const runningIds = useSyncExternalStore(runningSessions.subscribe, runningSessions.get);
   // 本窗口或桌宠窗口正在跑同一个会话，都算“思考中”
   const sessionRunning = busy || (sessionId ? runningIds.has(sessionId) : false);
-  const statusText = approval
-    ? "等待确认"
-    : sessionRunning
-      ? hasStream
-        ? "生成中"
-        : "执行中"
-      : "空闲";
+  const statusText = ask
+    ? "等待选择"
+    : approval
+      ? "等待确认"
+      : sessionRunning
+        ? hasStream
+          ? "生成中"
+          : "执行中"
+        : "空闲";
 
   const roboSession = sessions.find((s) => s.title === "robo") ?? null;
   const groups = useMemo(() => {
@@ -891,6 +957,20 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
                         steps={turn.steps}
                         running={running}
                         approvalId={approval?.run.id}
+                        taskLabel={
+                          running && runMeta ? policyLabel(runMeta.taskClass) : undefined
+                        }
+                        budget={
+                          running && runMeta
+                            ? {
+                                steps: runMeta.steps,
+                                maxSteps: runMeta.maxSteps,
+                                toolCalls: runMeta.toolCalls,
+                                maxToolCalls: runMeta.maxToolCalls,
+                              }
+                            : undefined
+                        }
+                        plan={running && runMeta ? runMeta.plan : undefined}
                       />
                     )}
                     {turn.final && (
@@ -918,6 +998,8 @@ export function Assistant({ embedded = false }: { embedded?: boolean }) {
                 </div>
               )}
             </div>
+
+            {ask && <AgentAsk request={ask.request} onDecide={decideAsk} />}
 
             {approval && (
               <AgentApproval run={approval.run} onDecide={decide} />

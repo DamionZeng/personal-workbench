@@ -11,11 +11,16 @@ import {
 import type { ToolStatus } from "../agent/types";
 
 const LABELS: Record<string, string> = {
+  ask_user: "询问用户",
+  plan_tasks: "更新计划",
+  find_in_sheets: "查找表格内容",
+  file_search: "查找文件",
   get_overview: "工作台概览",
   search_workspace: "全局搜索",
   list_tasks: "查询任务",
   get_task: "查看任务",
   create_task: "新建任务",
+  create_tasks: "批量新建任务",
   update_task: "修改任务",
   toggle_task: "切换完成",
   delete_task: "删除任务",
@@ -75,8 +80,14 @@ function prettyResult(raw: string): string {
   }
 }
 
-function argsSummary(args: Record<string, unknown>): string {
-  const keys = ["title", "query", "q", "name", "target", "url", "path", "id", "command", "table_id"];
+export function toolLabel(name: string): string {
+  return LABELS[name] ?? name;
+}
+
+export const TOOL_STATUS_TEXT: Record<ToolStatus, string> = STATUS_TEXT;
+
+function toolArgsSummary(args: Record<string, unknown>): string {
+  const keys = ["title", "question", "query", "q", "pattern", "name", "target", "url", "path", "id", "command", "table_id"];
   for (const k of keys) {
     const v = args?.[k];
     if (typeof v === "string" && v.trim()) {
@@ -86,6 +97,8 @@ function argsSummary(args: Record<string, unknown>): string {
   }
   return "";
 }
+
+export const argsSummary = toolArgsSummary;
 
 function StatusIcon({ status }: { status: ToolStatus }) {
   if (status === "running") return <Loader2 size={13} className="tool-spin" />;
