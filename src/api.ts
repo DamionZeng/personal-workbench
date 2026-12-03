@@ -204,6 +204,8 @@ export const api = {
     invoke<{ version: string; data_dir: string; db_path: string }>("app_info"),
   setAutostart: (enabled: boolean) => invoke("set_autostart", { enabled }),
   petShow: () => invoke("pet_show"),
+  shortcutCaptureMode: (active: boolean) =>
+    invoke<void>("shortcut_capture_mode", { active }),
 
   // quick capture
   quickSave: (payload: QuickCapturePayload) =>
@@ -335,4 +337,12 @@ export const api = {
       key,
       body,
     }),
+  ttsSpeech: (url: string, key: string, body: string) =>
+    invoke<{
+      ok: boolean;
+      status: number;
+      audio_b64: string;
+      content_type: string;
+      error?: string;
+    }>("tts_speech", { url, key, body }),
 };

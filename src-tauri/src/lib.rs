@@ -79,9 +79,72 @@ fn show_pet(app: &tauri::AppHandle) {
     present_pet(app, true);
 }
 
+/// 比较两个快捷键字符串：优先按解析后的快捷键比较，失败时忽略大小写与空格
+fn same_shortcut(a: &str, b: &str) -> bool {
+    use std::str::FromStr;
+    use tauri_plugin_global_shortcut::Shortcut;
+    if let (Ok(x), Ok(y)) = (Shortcut::from_str(a.trim()), Shortcut::from_str(b.trim())) {
+        return x == y;
+    }
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+/// 按当前设置重新注册全局快捷键，返回失败信息
+fn register_shortcuts(app: &tauri::AppHandle) -> Vec<String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let (quick, voice) = {
+        let st = app.state::<AppState>();
+        let guard = match st.db.lock() {
+            Ok(g) => g,
+            Err(e) => return vec![format!("读取快捷键配置失败：{}", e)],
+        };
+        (
+            db::get_setting(&guard, "quick_shortcut")
+                .unwrap_or_else(|| "Alt+Space".to_string()),
+            db::get_setting(&guard, "voice_shortcut")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Ctrl+Alt+Space".to_string()),
+        )
+    };
+    let mut errors = Vec::new();
+    if let Err(e) = app.global_shortcut().register(quick.as_str()) {
+        errors.push(format!("注册快捷输入快捷键失败：{}", e));
+    }
+    if !same_shortcut(&voice, &quick) {
+        if let Err(e) = app.global_shortcut().register(voice.as_str()) {
+            errors.push(format!("注册连续对话快捷键失败：{}", e));
+        }
+    }
+    errors
+}
+
 #[tauri::command]
 fn pet_show(app: tauri::AppHandle) {
     present_pet(&app, false);
+}
+
+/// 录制快捷键时暂停全局快捷键，结束后按最新设置重新注册
+#[tauri::command]
+fn shortcut_capture_mode(app: tauri::AppHandle, active: bool) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    if active {
+        app.global_shortcut()
+            .unregister_all()
+            .map_err(|e| e.to_string())
+    } else {
+        let errors = register_shortcuts(&app);
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("；"))
+        }
+    }
 }
 
 /// 把窗口标记为工具窗口，彻底避免在任务栏生成按钮（Alt+Tab 中也不显示）
@@ -120,9 +183,10 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
 
     let open = MenuItem::with_id(app, "open", "打开工作台", true, None::<&str>)?;
     let pet = MenuItem::with_id(app, "pet", "显示桌宠", true, None::<&str>)?;
+    let voice = MenuItem::with_id(app, "voice", "连续对话", true, None::<&str>)?;
     let lock = MenuItem::with_id(app, "lock", "锁定保险库", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &pet, &lock, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &pet, &voice, &lock, &quit])?;
 
     let mut builder = tauri::tray::TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
@@ -130,6 +194,10 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main(app),
             "pet" => show_pet(app),
+            "voice" => {
+                pet_show(app.clone());
+                app.emit("voice-toggle", serde_json::json!({})).ok();
+            }
             "lock" => {
                 let st = app.state::<AppState>();
                 lock_vault(app, &st);
@@ -236,16 +304,27 @@ pub fn run() {
         ))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                        show_pet(app);
+                        let voice_shortcut = {
+                            let st = app.state::<AppState>();
+                            let guard = st.db.lock().ok();
+                            guard
+                                .and_then(|c| db::get_setting(&c, "voice_shortcut"))
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or_else(|| "Ctrl+Alt+Space".to_string())
+                        };
+                        if same_shortcut(&shortcut.to_string(), &voice_shortcut) {
+                            pet_show(app.clone());
+                            app.emit("voice-toggle", serde_json::json!({})).ok();
+                        } else {
+                            show_pet(app);
+                        }
                     }
                 })
                 .build(),
         )
         .setup(|app| {
-            use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
             let data_dir = api::settings::resolve_data_dir(app.handle());
             std::fs::create_dir_all(&data_dir)?;
             app.asset_protocol_scope()
@@ -273,9 +352,6 @@ pub fn run() {
             api::plugins::sync_skills(&conn, &data_dir);
             let start_in_tray =
                 db::get_setting(&conn, "startup").as_deref() == Some("tray");
-            let shortcut = db::get_setting(&conn, "quick_shortcut")
-                .unwrap_or_else(|| "Alt+Space".to_string());
-
             app.manage(AppState {
                 db: Mutex::new(conn),
                 vault: VaultState::default(),
@@ -290,8 +366,8 @@ pub fn run() {
 
             setup_tray(app)?;
 
-            if let Err(e) = app.global_shortcut().register(shortcut.as_str()) {
-                eprintln!("注册全局快捷键失败: {}", e);
+            for msg in register_shortcuts(app.handle()) {
+                eprintln!("{}", msg);
             }
 
             if start_in_tray {
@@ -334,6 +410,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             pet_show,
+            shortcut_capture_mode,
             api::vault::vault_status,
             api::vault::vault_init,
             api::vault::vault_unlock,
@@ -458,6 +535,7 @@ pub fn run() {
             api::computer::computer_screenshot,
             api::computer::computer_run_shell,
             api::net::llm_chat,
+            api::net::tts_speech,
             api::plugins::market_mcp_search,
             api::plugins::mcp_market_detail,
             api::plugins::market_skill_search,

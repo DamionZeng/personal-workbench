@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::Path;
@@ -382,5 +383,88 @@ pub fn llm_chat(url: String, key: String, body: String) -> Result<Value, String>
         "ok": (200..300).contains(&status),
         "status": status,
         "body": payload,
+    }))
+}
+
+/// 通过系统 curl 请求云端语音合成，返回 base64 音频，绕过 WebView 的 CORS 限制
+#[tauri::command(async)]
+pub fn tts_speech(url: String, key: String, body: String) -> Result<Value, String> {
+    check_url(&url)?;
+    if body.len() > 200_000 {
+        return Err("请求内容过大".to_string());
+    }
+
+    let tmp = std::env::temp_dir().join(format!("pw-tts-{}.bin", uuid::Uuid::new_v4()));
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-sS",
+        "--max-time",
+        "120",
+        "--max-filesize",
+        "8388608",
+        "-X",
+        "POST",
+        url.trim(),
+        "-H",
+        "Content-Type: application/json",
+        "--data-binary",
+        "@-",
+        "-o",
+    ]);
+    cmd.arg(tmp.as_os_str());
+    cmd.arg("-w").arg("%{http_code}");
+    let k = key.trim();
+    if !k.is_empty() {
+        cmd.arg("-H").arg(format!("Authorization: Bearer {}", k));
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console(&mut cmd);
+
+    let mut child = cmd.spawn().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("无法启动 curl：{}", e)
+    })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(e) = stdin.write_all(body.as_bytes()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("写入请求失败：{}", e));
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("请求失败：{}", e)
+    })?;
+
+    let status = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<i32>()
+        .unwrap_or(0);
+    let bytes = std::fs::read(&tmp).unwrap_or_default();
+    let _ = std::fs::remove_file(&tmp);
+
+    if !out.status.success() || !(200..300).contains(&status) {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let detail: String = if stderr.is_empty() {
+            String::from_utf8_lossy(&bytes).chars().take(200).collect()
+        } else {
+            stderr.chars().take(300).collect()
+        };
+        return Ok(json!({
+            "ok": false,
+            "status": status,
+            "audio_b64": "",
+            "content_type": "",
+            "error": detail,
+        }));
+    }
+
+    let audio = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(json!({
+        "ok": true,
+        "status": status,
+        "audio_b64": audio,
+        "content_type": "audio/mpeg",
     }))
 }

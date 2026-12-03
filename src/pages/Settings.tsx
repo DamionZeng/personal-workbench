@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
@@ -47,6 +47,123 @@ function SettingRow({
         {desc && <div className="tiny muted" style={{ marginTop: 2 }}>{desc}</div>}
       </div>
       <div className="settings-ctrl">{children}</div>
+    </div>
+  );
+}
+
+function shortcutKeyName(code: string): string {
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  const allowed =
+    /^(Space|Enter|Tab|Backspace|Delete|Insert|Home|End|PageUp|PageDown|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Escape|Minus|Equal|BracketLeft|BracketRight|Backslash|Semicolon|Quote|Comma|Period|Slash|Backquote|Pause|ScrollLock|PrintScreen|F([1-9]|1[0-9]|2[0-4])|Numpad[0-9]|NumpadAdd|NumpadSubtract|NumpadMultiply|NumpadDivide|NumpadDecimal|NumpadEnter|NumpadEqual)$/;
+  return allowed.test(code) ? code : "";
+}
+
+function ShortcutInput({
+  value,
+  onStart,
+  onSave,
+  onCancel,
+}: {
+  value: string;
+  onStart: () => void;
+  onSave: (value: string) => void;
+  onCancel: () => void;
+}) {
+  const [capturing, setCapturing] = useState(false);
+  const [hint, setHint] = useState("");
+  const ref = useRef<HTMLDivElement>(null);
+  const capturingRef = useRef(false);
+  const skipCancelRef = useRef(false);
+  const cancelRef = useRef(onCancel);
+  cancelRef.current = onCancel;
+
+  useEffect(() => {
+    return () => {
+      if (capturingRef.current) {
+        capturingRef.current = false;
+        cancelRef.current();
+      }
+    };
+  }, []);
+
+  const begin = () => {
+    if (capturingRef.current) return;
+    capturingRef.current = true;
+    skipCancelRef.current = false;
+    setCapturing(true);
+    setHint("");
+    onStart();
+  };
+
+  return (
+    <div
+      ref={ref}
+      tabIndex={0}
+      className={`input shortcut-input${capturing ? " capturing" : ""}`}
+      onClick={begin}
+      onFocus={begin}
+      onBlur={() => {
+        if (!capturingRef.current) return;
+        if (skipCancelRef.current) {
+          skipCancelRef.current = false;
+          return;
+        }
+        capturingRef.current = false;
+        setCapturing(false);
+        setHint("");
+        onCancel();
+      }}
+      onKeyDown={(e) => {
+        if (!capturingRef.current) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          skipCancelRef.current = true;
+          capturingRef.current = false;
+          setCapturing(false);
+          setHint("");
+          onCancel();
+          ref.current?.blur();
+          return;
+        }
+        if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
+
+        const mods: string[] = [];
+        if (e.ctrlKey) mods.push("Ctrl");
+        if (e.altKey) mods.push("Alt");
+        if (e.shiftKey) mods.push("Shift");
+        if (e.metaKey) mods.push("Super");
+        const key = shortcutKeyName(e.code);
+        if (!key) {
+          setHint("不支持该按键");
+          return;
+        }
+        // 最多 3 个键（修饰键 + 1 个主键）
+        if (mods.length + 1 > 3) {
+          setHint("最多支持 3 个键");
+          return;
+        }
+        // 单键只允许功能键，避免全局占用字母、数字等正常输入
+        const standaloneSafe = /^(F([1-9]|1[0-9]|2[0-4])|Pause|ScrollLock|PrintScreen)$/.test(key);
+        if (mods.length === 0 && !standaloneSafe) {
+          setHint("单键仅支持 F1-F24 等功能键");
+          return;
+        }
+        // Shift + 字符会干扰正常输入（如 Shift+A），只允许搭配功能键
+        if (mods.length === 1 && mods[0] === "Shift" && !standaloneSafe) {
+          setHint("Shift + 字符会干扰输入，请加 Ctrl 或 Alt");
+          return;
+        }
+        skipCancelRef.current = true;
+        capturingRef.current = false;
+        setCapturing(false);
+        setHint("");
+        onSave([...mods, key].join("+"));
+        ref.current?.blur();
+      }}
+    >
+      {capturing ? hint || "请按下组合键…" : value || "点击后按下快捷键"}
     </div>
   );
 }
@@ -151,6 +268,17 @@ export function SettingsPage() {
     try {
       await updateSetting(key, value);
     } catch (e) {
+      toast(String(e), "error");
+    }
+  };
+
+  const saveVoiceShortcut = async (value: string) => {
+    try {
+      await updateSetting("voice_shortcut", value);
+      await api.shortcutCaptureMode(false);
+      toast(`唤醒快捷键已设为 ${value}`, "success");
+    } catch (e) {
+      await api.shortcutCaptureMode(false).catch(() => undefined);
       toast(String(e), "error");
     }
   };
@@ -575,6 +703,41 @@ export function SettingsPage() {
                 on={get("quick_capture_enabled", "true") === "true"}
                 onChange={(v) => setBg("quick_capture_enabled", String(v))}
               />
+            </SettingRow>
+            <SettingRow
+              label="唤醒快捷键"
+              desc="点击后直接按下 1~3 个键，保存后立即生效；待机不占用麦克风"
+            >
+              <ShortcutInput
+                value={get("voice_shortcut", "Ctrl+Alt+Space")}
+                onStart={() => {
+                  void api
+                    .shortcutCaptureMode(true)
+                    .catch((e) => toast(String(e), "error"));
+                }}
+                onSave={(value) => void saveVoiceShortcut(value)}
+                onCancel={() => {
+                  void api
+                    .shortcutCaptureMode(false)
+                    .catch((e) => toast(String(e), "error"));
+                }}
+              />
+            </SettingRow>
+            <SettingRow
+              label="静默自动结束"
+              desc="连续对话中无人说话超过该时长后自动退出"
+            >
+              <div className="seg">
+                {["30", "60", "90", "180"].map((v) => (
+                  <button
+                    key={v}
+                    className={get("voice_auto_end_secs", "60") === v ? "on" : ""}
+                    onClick={() => void setBg("voice_auto_end_secs", v)}
+                  >
+                    {v} 秒
+                  </button>
+                ))}
+              </div>
             </SettingRow>
             <SettingRow label="全屏应用时也可唤起" desc="关闭后，全屏游戏或演示中不会弹出">
               <Switch

@@ -309,6 +309,15 @@ fn seed_defaults(conn: &Connection) -> rusqlite::Result<()> {
         ("last_exit_clean", "true"),
         ("pending_import", ""),
         ("plugins_github_token", ""),
+        ("voice_shortcut", "Ctrl+Alt+Space"),
+        ("voice_auto_end_secs", "60"),
+        ("voice_brief_chars", "40"),
+        ("tts_provider", "auto"),
+        ("tts_base", ""),
+        ("tts_model", "tts-1"),
+        ("tts_voice", "alloy"),
+        ("tts_key", ""),
+        ("tts_rate", "1"),
     ];
     for (k, v) in defaults {
         conn.execute(

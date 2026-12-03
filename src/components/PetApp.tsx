@@ -12,6 +12,7 @@ import { ArrowUp, EyeOff, Hand, Heart, Loader2, Mic, PenLine, RotateCw, X } from
 import { api } from "../api";
 import { applyTheme } from "../store";
 import { readSttConfig, resolveAiModel, sttReady, transcribeAudio } from "../ai";
+import { ContinuousVoiceController, type VoicePhase } from "../voice/controller";
 import { buildSystemPrompt } from "../agent/prompt";
 import { loadAgentExtensions } from "../agent/extensions";
 import { runAgent } from "../agent/runtime";
@@ -107,6 +108,8 @@ export function PetApp() {
   const [bubble, setBubble] = useState<Bubble | null>(null);
   const [ready, setReady] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [voicePhase, setVoicePhase] = useState<VoicePhase>("off");
+  const [voiceSay, setVoiceSay] = useState("");
 
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -117,6 +120,12 @@ export function PetApp() {
   const voiceTarget = useRef<"send" | "input">("send");
   const dragRef = useRef<{ sx: number; sy: number; dragged: boolean } | null>(null);
   const suppressClick = useRef(false);
+  const voiceCtrlRef = useRef<ContinuousVoiceController | null>(null);
+  const voiceWasHidden = useRef(false);
+  const prevVoicePhase = useRef<VoicePhase>("off");
+  const runTurnRef = useRef<
+    (text: string, signal: AbortSignal) => Promise<{ answer: string; denied: boolean }>
+  >(async () => ({ answer: "", denied: false }));
 
   // 输入框输入 / 时，简要列出已安装的技能与 MCP
   const slashItems = useSlashItems(!!slash);
@@ -260,6 +269,7 @@ export function PetApp() {
       .catch(() => undefined);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        voiceCtrlRef.current?.stop();
         setMenu(false);
         setCompose(false);
         setBubble(null);
@@ -310,6 +320,101 @@ export function PetApp() {
     const created = await agentSessionStore.create(ROBO_TITLE);
     return created.id;
   }, []);
+
+  /** 执行一轮 robo 对话：落库、广播，返回最终回答与是否有危险操作被拒绝 */
+  const runRoboAgent = useCallback(
+    async (
+      prompt: string,
+      opts: { signal?: AbortSignal; voiceMode?: boolean } = {},
+    ): Promise<{ answer: string; denied: boolean }> => {
+      const { settings } = await api.settings();
+      const model = resolveAiModel(settings).current;
+      if (!model || !model.key.trim()) {
+        throw new Error("还没配置 AI 服务，请先在设置里填写模型与 Key");
+      }
+      const sessionId = await ensureSession();
+      runSessionRef.current = sessionId;
+      emit("pet-run", { sessionId, running: true }).catch(() => undefined);
+
+      const history = (await agentSessionStore.load(sessionId)).filter(
+        (m) => m.role !== "system",
+      );
+      const local = new AbortController();
+      if (opts.signal) {
+        if (opts.signal.aborted) local.abort();
+        else
+          opts.signal.addEventListener("abort", () => local.abort(), {
+            once: true,
+          });
+      }
+      abortRef.current = local;
+
+      let extension: Awaited<ReturnType<typeof loadAgentExtensions>> | null = null;
+      try {
+        extension = await loadAgentExtensions();
+      } catch {
+        /* 插件加载失败时退回内置工具 */
+      }
+      // 本轮开始前做快照，主窗口可据此整轮回退
+      let snapshotId: string | undefined;
+      try {
+        snapshotId = (await api.agentTurnSnapshot()).id;
+      } catch {
+        /* 快照失败时不阻断对话 */
+      }
+
+      let answer = "";
+      let denied = false;
+      try {
+        await runAgent({
+          systemPrompt: buildSystemPrompt(
+            (settings.profile_name ?? "").trim() || "Damion",
+            extension?.promptSuffix ?? "",
+            !!opts.voiceMode,
+          ),
+          history,
+          text: prompt,
+          model,
+          signal: local.signal,
+          tools: extension?.tools,
+          turnMeta: snapshotId ? { snapshot: snapshotId } : undefined,
+          callbacks: {
+            onDelta: () => undefined,
+            onMessage: (message) => {
+              if (message.role === "tool" && message.meta?.status === "denied") {
+                denied = true;
+              }
+              if (
+                message.role === "assistant" &&
+                !message.tool_calls?.length &&
+                message.content.trim()
+              ) {
+                answer = message.content;
+              }
+              // 落库后广播，主窗口的助手页面可实时看到这条消息
+              agentSessionStore
+                .append(sessionId, message)
+                .then(() => emit("agent-session-changed", { sessionId }))
+                .catch(() => undefined);
+            },
+            // 桌宠没有审批界面：危险操作一律拒绝，需要时到主窗口处理
+            onApproval: async () => false,
+          },
+        });
+        emit("data-changed").catch(() => undefined);
+        return { answer, denied };
+      } finally {
+        if (abortRef.current === local) abortRef.current = null;
+        runSessionRef.current = "";
+        emit("pet-run", { sessionId, running: false }).catch(() => undefined);
+      }
+    },
+    [ensureSession],
+  );
+
+  // 供连续对话控制器调用，始终指向最新实现
+  runTurnRef.current = (text, signal) =>
+    runRoboAgent(text, { signal, voiceMode: true });
 
   /** 后台执行请求：不打开主窗口，完成后只在桌宠头上弹气泡 */
   const send = useCallback(
@@ -374,71 +479,11 @@ export function PetApp() {
       setText("");
       setCompose(false);
       setBubble(null);
+      setVoiceSay("");
       setPhase("working");
-      let runSessionId = "";
       try {
-        const { settings } = await api.settings();
-        const model = resolveAiModel(settings).current;
-        if (!model || !model.key.trim()) {
-          throw new Error("还没配置 AI 服务，请先在设置里填写模型与 Key");
-        }
-        const sessionId = await ensureSession();
-        runSessionId = sessionId;
-        // 通知主窗口：桌宠开始对话（只同步页面，不弹出主窗口）
-        emit("pet-run", { sessionId, running: true }).catch(() => undefined);
-        const history = (await agentSessionStore.load(sessionId)).filter(
-          (m) => m.role !== "system",
-        );
-        const controller = new AbortController();
-        abortRef.current = controller;
-        runSessionRef.current = sessionId;
-        let answer = "";
-        let extension: Awaited<ReturnType<typeof loadAgentExtensions>> | null = null;
-        try {
-          extension = await loadAgentExtensions();
-        } catch {
-          /* 插件加载失败时退回内置工具 */
-        }
-        // 本轮开始前做快照，主窗口可据此整轮回退
-        let snapshotId: string | undefined;
-        try {
-          snapshotId = (await api.agentTurnSnapshot()).id;
-        } catch {
-          /* 快照失败时不阻断对话 */
-        }
-        await runAgent({
-          systemPrompt: buildSystemPrompt(
-            (settings.profile_name ?? "").trim() || "Damion",
-            extension?.promptSuffix ?? "",
-          ),
-          history,
-          text: prompt,
-          model,
-          signal: controller.signal,
-          tools: extension?.tools,
-          turnMeta: snapshotId ? { snapshot: snapshotId } : undefined,
-          callbacks: {
-            onDelta: () => undefined,
-            onMessage: (message) => {
-              if (
-                message.role === "assistant" &&
-                !message.tool_calls?.length &&
-                message.content.trim()
-              ) {
-                answer = message.content;
-              }
-              // 落库后广播，主窗口的助手页面可实时看到这条消息
-              agentSessionStore
-                .append(sessionId, message)
-                .then(() => emit("agent-session-changed", { sessionId }))
-                .catch(() => undefined);
-            },
-            // 桌宠没有审批界面：危险操作一律拒绝，需要时到主窗口处理
-            onApproval: async () => false,
-          },
-        });
+        const { answer } = await runRoboAgent(prompt, {});
         setBubble({ text: answer ? clip(answer) : "已完成" });
-        emit("data-changed").catch(() => undefined);
       } catch (e) {
         const aborted = e instanceof DOMException && e.name === "AbortError";
         setBubble(
@@ -447,19 +492,97 @@ export function PetApp() {
             : { text: e instanceof Error ? e.message : String(e), error: true },
         );
       } finally {
-        abortRef.current = null;
-        runSessionRef.current = "";
-        if (runSessionId) {
-          emit("pet-run", { sessionId: runSessionId, running: false }).catch(() => undefined);
-        }
         busyRef.current = false;
         setPhase("idle");
       }
     },
-    [ensureSession],
+    [runRoboAgent],
   );
 
+  const getController = useCallback(() => {
+    if (!voiceCtrlRef.current) {
+      voiceCtrlRef.current = new ContinuousVoiceController({
+        getSettings: async () => (await api.settings()).settings,
+        runTurn: (text, signal) => runTurnRef.current(text, signal),
+        onPhase: (phase) => setVoicePhase(phase),
+        onSay: (say) => {
+          setVoiceSay(say);
+          setBubble({ text: say });
+        },
+        onError: (message) => setBubble({ text: message, error: true }),
+      });
+    }
+    return voiceCtrlRef.current;
+  }, []);
+
+  const stopVoiceMode = useCallback(() => {
+    voiceCtrlRef.current?.stop();
+  }, []);
+
+  const toggleVoiceMode = useCallback(async () => {
+    const ctrl = getController();
+    if (ctrl.getPhase() !== "off") {
+      ctrl.stop();
+      return;
+    }
+    // 连续对话需要可见窗口，避免隐藏窗口的定时器与音频被系统节流
+    try {
+      const win = getCurrentWindow();
+      if (!(await win.isVisible())) {
+        voiceWasHidden.current = true;
+        await api.petShow();
+      }
+    } catch {
+      /* ignore */
+    }
+    setMenu(false);
+    setCompose(false);
+    setBubble(null);
+    setVoiceSay("");
+    await ctrl.start();
+    // 启动失败（未配置 STT / 无麦克风权限）时恢复隐藏
+    if (ctrl.getPhase() === "off" && voiceWasHidden.current) {
+      voiceWasHidden.current = false;
+      getCurrentWindow()
+        .hide()
+        .catch(() => undefined);
+    }
+  }, [getController]);
+
+  // 全局快捷键 / 托盘菜单唤醒连续对话
+  useEffect(() => {
+    let un: (() => void) | undefined;
+    listen("voice-toggle", () => {
+      void toggleVoiceMode();
+    })
+      .then((u) => {
+        un = u;
+      })
+      .catch(() => undefined);
+    return () => un?.();
+  }, [toggleVoiceMode]);
+
+  // 连续对话结束后，原本隐藏的桌宠恢复隐藏
+  useEffect(() => {
+    if (
+      prevVoicePhase.current !== "off" &&
+      voicePhase === "off" &&
+      voiceWasHidden.current
+    ) {
+      voiceWasHidden.current = false;
+      getCurrentWindow()
+        .hide()
+        .catch(() => undefined);
+    }
+    prevVoicePhase.current = voicePhase;
+  }, [voicePhase]);
+
+  useEffect(() => {
+    return () => voiceCtrlRef.current?.stop();
+  }, []);
+
   const startVoice = async (target: "send" | "input") => {
+    voiceCtrlRef.current?.stop();
     voiceTarget.current = target;
     setBubble(null);
     try {
@@ -570,11 +693,22 @@ export function PetApp() {
             <button
               onClick={() => {
                 setMenu(false);
+                stopVoiceMode();
                 setCompose(true);
               }}
             >
               <PenLine size={13} />
               打开输入
+            </button>
+            <button
+              onClick={() => {
+                setMenu(false);
+                if (voicePhase === "off") void toggleVoiceMode();
+                else stopVoiceMode();
+              }}
+            >
+              <Mic size={13} />
+              {voicePhase === "off" ? "开始连续对话" : "结束连续对话"}
             </button>
             <button
               onClick={() => {
@@ -634,10 +768,16 @@ export function PetApp() {
         >
           <div className="pet-bubble-head">
             <span className="pet-bubble-dot" />
-            {bubble.error ? "robo 遇到问题" : "robo 完成了"}
+            {bubble.error ? "robo 遇到问题" : voiceSay ? "robo 说" : "robo 完成了"}
           </div>
           <div className="pet-bubble-text">{bubble.text}</div>
-          <div className="pet-bubble-hint">点击查看完整对话</div>
+          <div className="pet-bubble-hint">
+            {bubble.error
+              ? "点击打开 robo 对话或检查 AI 服务配置"
+              : voiceSay || voicePhase !== "off"
+                ? "详情已写入 robo 会话，点击查看"
+                : "点击查看完整对话"}
+          </div>
           <button
             className="pet-bubble-close"
             title="关闭"
@@ -751,14 +891,40 @@ export function PetApp() {
         onPointerEnter={() => setHover(true)}
         onPointerLeave={() => setHover(false)}
       >
-        {phase === "idle" && hover && !compose && !bubble && !menu && (
-          <div className="pet-toolbar">
-            <button title="输入" onClick={() => setCompose(true)}>
-              <PenLine size={17} />
-            </button>
-            <button title="语音" onClick={() => toggleVoice("send")}>
-              <Mic size={17} />
-            </button>
+        {phase === "idle" &&
+          hover &&
+          !compose &&
+          !bubble &&
+          !menu &&
+          voicePhase === "off" && (
+            <div className="pet-toolbar">
+              <button
+                title="输入"
+                onClick={() => {
+                  stopVoiceMode();
+                  setCompose(true);
+                }}
+              >
+                <PenLine size={17} />
+              </button>
+              <button title="语音" onClick={() => toggleVoice("send")}>
+                <Mic size={17} />
+              </button>
+            </div>
+          )}
+
+        {voicePhase !== "off" && (
+          <div className={`pet-status voice ${voicePhase}`}>
+            {(voicePhase === "transcribing" || voicePhase === "working") && (
+              <Loader2 size={12} className="pet-spin" />
+            )}
+            {voicePhase === "listening" || voicePhase === "capturing"
+              ? "在听…"
+              : voicePhase === "transcribing"
+                ? "正在转写…"
+                : voicePhase === "working"
+                  ? "robo 正在处理…"
+                  : "正在播报…"}
           </div>
         )}
 
@@ -788,6 +954,7 @@ export function PetApp() {
           onPointerUp={onPetPointerUp}
           onContextMenu={(e) => {
             e.preventDefault();
+            stopVoiceMode();
             setBubble(null);
             setCompose(false);
             setMenu(true);
@@ -803,6 +970,7 @@ export function PetApp() {
               return;
             }
             roboSay("robo:react");
+            if (voicePhase !== "off") return;
             if (phase === "idle") setCompose((v) => !v);
           }}
         >

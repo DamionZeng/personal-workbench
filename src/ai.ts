@@ -181,6 +181,180 @@ export async function transcribeAudio(blob: Blob, cfg: SttConfig): Promise<strin
   return text;
 }
 
+/** 语音合成配置：系统语音或 OpenAI 兼容 /audio/speech */
+export type TtsProvider = "auto" | "system" | "cloud";
+
+export interface TtsConfig {
+  provider: TtsProvider;
+  base: string;
+  model: string;
+  voice: string;
+  key: string;
+  rate: number;
+}
+
+export function readTtsConfig(settings: Record<string, string>): TtsConfig {
+  const raw = (settings.tts_provider ?? "auto").trim();
+  const provider: TtsProvider = raw === "system" || raw === "cloud" ? raw : "auto";
+  const rate = Number(settings.tts_rate);
+  return {
+    provider,
+    base: (settings.tts_base ?? "").trim(),
+    model: (settings.tts_model ?? "").trim() || "tts-1",
+    voice: (settings.tts_voice ?? "").trim() || "alloy",
+    key: (settings.tts_key ?? "").trim(),
+    rate: Number.isFinite(rate) && rate >= 0.5 && rate <= 2 ? rate : 1,
+  };
+}
+
+export function ttsCloudReady(cfg: TtsConfig): boolean {
+  return Boolean(cfg.base && cfg.model && cfg.key);
+}
+
+/** 当前播放的音频与未完成播报的 resolver，停止播报时需要主动结束 Promise */
+let currentAudio: HTMLAudioElement | null = null;
+let currentUrl = "";
+let pendingResolve: (() => void) | null = null;
+
+function settleSpeech() {
+  const resolve = pendingResolve;
+  pendingResolve = null;
+  resolve?.();
+}
+
+function pickChineseVoice(): SpeechSynthesisVoice | null {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  return voices.find((v) => v.lang?.toLowerCase().startsWith("zh")) ?? null;
+}
+
+function speakSystem(text: string, rate: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      reject(new Error("当前环境不支持系统语音"));
+      return;
+    }
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = "zh-CN";
+    utter.rate = rate;
+    const voice = pickChineseVoice();
+    if (voice) utter.voice = voice;
+
+    let settled = false;
+    let watchdog = 0;
+    const done = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (watchdog) window.clearTimeout(watchdog);
+      if (pendingResolve === doneResolver) pendingResolve = null;
+      if (err) reject(err);
+      else resolve();
+    };
+    const doneResolver = () => done();
+    pendingResolve = doneResolver;
+
+    utter.onend = () => done();
+    utter.onerror = (e) =>
+      done(new Error(`系统语音播放失败：${e.error ?? "unknown"}`));
+    // 某些环境不会触发 onend/onerror，按文本长度兜底结束，避免会话卡在播报态
+    watchdog = window.setTimeout(
+      () => done(),
+      Math.max(4000, text.length * 350),
+    );
+    synth.speak(utter);
+  });
+}
+
+function playAudio(blob: Blob): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    if (currentUrl) URL.revokeObjectURL(currentUrl);
+    currentUrl = url;
+    const audio = new Audio(url);
+    currentAudio = audio;
+
+    let settled = false;
+    let watchdog = 0;
+    const done = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (watchdog) window.clearTimeout(watchdog);
+      if (pendingResolve === doneResolver) pendingResolve = null;
+      if (currentUrl === url) {
+        URL.revokeObjectURL(url);
+        currentUrl = "";
+      }
+      if (currentAudio === audio) currentAudio = null;
+      if (err) reject(err);
+      else resolve();
+    };
+    const doneResolver = () => done();
+    pendingResolve = doneResolver;
+
+    audio.onended = () => done();
+    audio.onerror = () => done(new Error("音频播放失败"));
+    audio.play().catch((e) => done(e instanceof Error ? e : new Error(String(e))));
+    watchdog = window.setTimeout(() => done(), 60_000);
+  });
+}
+
+async function speakCloud(text: string, cfg: TtsConfig): Promise<void> {
+  const base = cfg.base.replace(/\/+$/, "");
+  const body = JSON.stringify({
+    model: cfg.model,
+    input: text,
+    voice: cfg.voice,
+    response_format: "mp3",
+  });
+  const res = await api.ttsSpeech(`${base}/audio/speech`, cfg.key, body);
+  if (!res.ok || !res.audio_b64) {
+    throw new Error(res.error || `语音合成失败（${res.status}）`);
+  }
+  const bin = atob(res.audio_b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  await playAudio(new Blob([bytes], { type: res.content_type || "audio/mpeg" }));
+}
+
+/** 播报一段文字；云端失败时自动回退系统语音 */
+export async function speakText(text: string, cfg: TtsConfig): Promise<void> {
+  const clean = text.trim();
+  if (!clean) return;
+  stopSpeaking();
+  if (cfg.provider === "cloud" || (cfg.provider === "auto" && ttsCloudReady(cfg))) {
+    try {
+      await speakCloud(clean, cfg);
+      return;
+    } catch {
+      /* 云端失败回退系统语音 */
+    }
+  }
+  await speakSystem(clean, cfg.rate);
+}
+
+export function stopSpeaking(): void {
+  try {
+    window.speechSynthesis?.cancel();
+  } catch {
+    /* ignore */
+  }
+  if (currentAudio) {
+    try {
+      currentAudio.pause();
+    } catch {
+      /* ignore */
+    }
+    currentAudio = null;
+  }
+  if (currentUrl) {
+    URL.revokeObjectURL(currentUrl);
+    currentUrl = "";
+  }
+  settleSpeech();
+}
+
 /** 取默认模型：ai_default 指向的条目，失效时取第一个 */
 export function resolveAiModel(
   settings: Record<string, string>,

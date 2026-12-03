@@ -1,14 +1,16 @@
 import { useState } from "react";
-import { ChevronDown, Mic, Star, Trash2, Zap } from "lucide-react";
+import { ChevronDown, Mic, Star, Trash2, Volume2, Zap } from "lucide-react";
 import { useApp } from "../store";
 import {
   AI_PROVIDERS,
   newAiModelId,
   readAiModels,
   readSttConfig,
+  readTtsConfig,
   serializeAiModels,
   testAiModel,
   type AiModelConfig,
+  type TtsProvider,
 } from "../ai";
 import { Modal, PasswordInput } from "./Common";
 
@@ -34,6 +36,14 @@ export function AiServiceDrawer({ onClose }: { onClose: () => void }) {
   const [sttBase, setSttBase] = useState(sttInit.base);
   const [sttModel, setSttModel] = useState(sttInit.model);
   const [sttKey, setSttKey] = useState(sttInit.key);
+
+  const ttsInit = readTtsConfig(settings);
+  const [ttsProvider, setTtsProvider] = useState<TtsProvider>(ttsInit.provider);
+  const [ttsBase, setTtsBase] = useState(ttsInit.base);
+  const [ttsModel, setTtsModel] = useState(ttsInit.model);
+  const [ttsVoice, setTtsVoice] = useState(ttsInit.voice);
+  const [ttsKey, setTtsKey] = useState(ttsInit.key);
+  const [ttsRate, setTtsRate] = useState(String(ttsInit.rate));
 
   const runTest = async (model: AiModelConfig) => {
     setTestingId(model.id);
@@ -95,6 +105,12 @@ export function AiServiceDrawer({ onClose }: { onClose: () => void }) {
       await updateSetting("ai_stt_base", sttBase.trim());
       await updateSetting("ai_stt_model", sttModel.trim());
       await updateSetting("ai_stt_key", sttKey.trim());
+      await updateSetting("tts_provider", ttsProvider);
+      await updateSetting("tts_base", ttsBase.trim());
+      await updateSetting("tts_model", ttsModel.trim());
+      await updateSetting("tts_voice", ttsVoice.trim());
+      await updateSetting("tts_key", ttsKey.trim());
+      await updateSetting("tts_rate", ttsRate.trim() || "1");
       toast("AI 服务已保存", "success");
       onClose();
     } catch (e) {
@@ -330,6 +346,75 @@ export function AiServiceDrawer({ onClose }: { onClose: () => void }) {
             value={sttKey}
             onChange={setSttKey}
             placeholder="sk-...（可留空，稍后再配）"
+          />
+        </div>
+      </div>
+
+      <div className="ai-stt">
+        <div className="ai-stt-title">
+          <Volume2 size={13} /> 语音播报
+        </div>
+        <div className="ai-stt-hint">
+          连续对话结束后用一句简短语音汇报结果。系统语音免费离线；云端需兼容 OpenAI 的
+          /audio/speech 接口。
+        </div>
+        <div className="field">
+          <label>方式</label>
+          <select
+            className="input"
+            value={ttsProvider}
+            onChange={(e) => setTtsProvider(e.target.value as TtsProvider)}
+          >
+            <option value="auto">自动（配置云端后优先云端）</option>
+            <option value="system">系统语音</option>
+            <option value="cloud">云端语音</option>
+          </select>
+        </div>
+        <div className="field">
+          <label>接口地址</label>
+          <input
+            className="input"
+            value={ttsBase}
+            placeholder="https://api.openai.com/v1"
+            onChange={(e) => setTtsBase(e.target.value)}
+          />
+        </div>
+        <div className="field">
+          <label>语音模型</label>
+          <input
+            className="input"
+            value={ttsModel}
+            placeholder="tts-1"
+            onChange={(e) => setTtsModel(e.target.value)}
+          />
+        </div>
+        <div className="field">
+          <label>音色</label>
+          <input
+            className="input"
+            value={ttsVoice}
+            placeholder="alloy"
+            onChange={(e) => setTtsVoice(e.target.value)}
+          />
+        </div>
+        <div className="field">
+          <label>API Key</label>
+          <PasswordInput
+            value={ttsKey}
+            onChange={setTtsKey}
+            placeholder="sk-...（使用系统语音可留空）"
+          />
+        </div>
+        <div className="field">
+          <label>语速</label>
+          <input
+            className="input"
+            type="number"
+            min={0.5}
+            max={2}
+            step={0.1}
+            value={ttsRate}
+            onChange={(e) => setTtsRate(e.target.value)}
           />
         </div>
       </div>

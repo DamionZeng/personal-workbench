@@ -1475,6 +1475,12 @@ html.pet-window #root { background: transparent; }
   animation: pet-fade 0.16s ease;
 }
 .pet-status.rec { color: var(--danger); cursor: pointer; animation: pet-pulse 1.2s infinite; }
+.pet-status.voice { color: var(--ok); }
+.pet-status.voice.transcribing,
+.pet-status.voice.working { color: var(--ink-2); }
+.pet-status.voice.speaking { color: var(--accent); }
+.pet-status.voice.listening,
+.pet-status.voice.capturing { animation: pet-pulse 1.8s infinite; }
 
 .pet-menu-backdrop { position: absolute; inset: 0; z-index: 30; pointer-events: auto; }
 .pet-menu {
@@ -1771,6 +1777,15 @@ html.pet-window #root { background: transparent; }
 }
 .settings-card .settings-row:last-of-type { border-bottom: none; }
 .settings-ctrl { margin-left: auto; flex: 0 0 auto; display: flex; align-items: center; }
+.shortcut-input {
+  width: 180px; display: flex; align-items: center; cursor: pointer;
+  user-select: none; font-size: 12.5px; color: var(--ink-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.shortcut-input.capturing {
+  border-color: var(--accent); background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 0 0 3px var(--accent-soft); color: var(--ink-3);
+}
 
 /* ---------- 个人资料 ---------- */
 .profile-entry {
@@ -2374,7 +2389,7 @@ button:focus-visible, a:focus-visible, [role="option"]:focus-visible {
 
 .plugin-grid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 12px; padding-bottom: 8px;
+  align-items: start; gap: 12px; padding-bottom: 8px;
 }
 .plugin-card {
   padding: 14px 15px; display: flex; flex-direction: column; gap: 9px;

@@ -55,6 +55,8 @@ fn validate_setting(key: &str, value: &str) -> Result<(), String> {
         "profile_name", "profile_title", "profile_email", "profile_avatar",
         "ai_provider", "ai_base_url", "ai_model", "ai_api_key", "ai_models", "ai_default",
         "ai_stt_base", "ai_stt_model", "ai_stt_key", "plugins_github_token",
+        "voice_shortcut", "voice_auto_end_secs", "voice_brief_chars",
+        "tts_provider", "tts_base", "tts_model", "tts_voice", "tts_key", "tts_rate",
     ];
     if !allowed.contains(&key) {
         return Err("不支持的设置项".to_string());
@@ -78,6 +80,27 @@ fn validate_setting(key: &str, value: &str) -> Result<(), String> {
         "ai_stt_key" if value.chars().count() > 300 => Err("语音 API Key 过长".into()),
         "plugins_github_token" if value.chars().count() > 300 => {
             Err("GitHub Token 过长".into())
+        }
+        "voice_shortcut" if value.chars().count() > 60 => Err("快捷键过长".into()),
+        "voice_auto_end_secs" if !["30", "60", "90", "120", "180"].contains(&value) => {
+            Err("静默超时值无效".into())
+        }
+        "voice_brief_chars" if value.parse::<u32>().map(|n| !(10..=200).contains(&n)).unwrap_or(true) => {
+            Err("播报字数无效".into())
+        }
+        "tts_provider" if !["auto", "system", "cloud"].contains(&value) => {
+            Err("语音播报方式无效".into())
+        }
+        "tts_base" if value.chars().count() > 300 => Err("语音合成接口地址过长".into()),
+        "tts_model" if value.chars().count() > 120 => Err("语音合成模型名称过长".into()),
+        "tts_voice" if value.chars().count() > 60 => Err("语音音色名称过长".into()),
+        "tts_key" if value.chars().count() > 300 => Err("语音合成 Key 过长".into()),
+        "tts_rate" if value
+            .parse::<f32>()
+            .map(|n| !(0.5..=2.0).contains(&n))
+            .unwrap_or(true) =>
+        {
+            Err("语速值无效".into())
         }
         _ => Ok(()),
     }

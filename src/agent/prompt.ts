@@ -4,7 +4,11 @@ function today() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-export function buildSystemPrompt(profileName: string, extensionPrompt = ""): string {
+export function buildSystemPrompt(
+  profileName: string,
+  extensionPrompt = "",
+  voiceMode = false,
+): string {
   const lines = [
     "你是「个人工作台」内置的协作助手，可以直接读写工作台数据，也可以在本机执行有限的电脑操作。",
     `今天是 ${today()}，用户称呼：${profileName || "用户"}。`,
@@ -24,5 +28,42 @@ export function buildSystemPrompt(profileName: string, extensionPrompt = ""): st
   if (extra) {
     lines.push("", "扩展能力：", extra);
   }
+  if (voiceMode) {
+    lines.push(
+      "",
+      "语音模式要求（仅用于口头播报，详细内容仍会写入对话记录）：",
+      "1. 最终回复的第一行必须是【播报】+ 一句不超过 40 字的口头结论，概括结果里最核心的信息（关键结论、数量、时间或产出），不要只写“已完成”。",
+      "2. 从第二行开始写详细说明（做了什么、结果如何、下一步建议），这部分不会被朗读。",
+      "3. 不要复述工具调用过程、思考过程或中间步骤。",
+    );
+  }
   return lines.join("\n");
+}
+
+function toSpeakable(raw: string, maxChars: number): string {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/【播报】/g, "")
+        .replace(/^播报[:：]\s*/, "")
+        .trim(),
+    );
+  const plain = lines.find((line) => line.length > 0) ?? "";
+  if (!plain) return "";
+  if (plain.length <= maxChars) return plain;
+  const cut = plain.search(/[。！？!?]/);
+  if (cut > 0 && cut < maxChars) return plain.slice(0, cut + 1);
+  return `${plain.slice(0, maxChars)}…`;
+}
+
+/** 从模型回复中取出可播报的短句，detail 始终为完整原文 */
+export function parseSpokenReply(
+  content: string,
+  maxChars = 40,
+): { say: string; detail: string } {
+  const text = content ?? "";
+  const match = text.match(/【播报】\s*([^\n]*)/);
+  const say = toSpeakable(match?.[1] ?? text, maxChars) || toSpeakable(text, maxChars);
+  return { say, detail: text };
 }

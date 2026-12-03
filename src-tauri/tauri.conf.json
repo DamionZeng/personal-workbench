@@ -20,7 +20,8 @@
         "minHeight": 660,
         "center": true,
         "decorations": false,
-        "dragDropEnabled": false
+        "dragDropEnabled": false,
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required"
       },
       {
         "label": "pet",
@@ -34,7 +35,8 @@
         "visible": false,
         "focus": false,
         "skipTaskbar": true,
-        "shadow": false
+        "shadow": false,
+        "additionalBrowserArgs": "--autoplay-policy=no-user-gesture-required"
       }
     ],
     "security": {
