@@ -2,7 +2,7 @@ import type { AiModelConfig } from "../ai";
 import { normalizeToolMessages, trimHistory } from "./context";
 import { streamChat } from "./llm";
 import { isToolAlwaysAllowed } from "./permissions";
-import { TOOLS } from "./tools";
+import { getEnabledBuiltinTools } from "./tools/preferences";
 import type { AgentCallbacks, StoredMessage, ToolRun, ToolSpec } from "./types";
 
 const MAX_STEPS = 100;
@@ -52,7 +52,7 @@ export async function legacyRunAgent(opts: {
   turnMeta?: StoredMessage["meta"];
 }): Promise<void> {
   const extraTools = opts.tools ?? [];
-  const tools = extraTools.length ? [...TOOLS, ...extraTools] : TOOLS;
+  const tools = extraTools.length ? extraTools : getEnabledBuiltinTools();
   const toolMap = new Map(tools.map((t) => [t.name, t]));
   const userMessage: StoredMessage = {
     id: uid("u"),

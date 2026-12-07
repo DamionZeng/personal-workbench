@@ -107,6 +107,37 @@ export const GOLDEN_TASKS: GoldenTask[] = [
     maxToolCalls: 5,
     stopReasons: ["completed", "budget_exhausted"],
   },
+  {
+    id: "date-calc",
+    input: "21 天后是哪天？",
+    taskClass: "quick_lookup",
+    requiredTools: ["date_calc"],
+    maxToolCalls: 2,
+    forbiddenTools: ["run_shell"],
+  },
+  {
+    id: "batch-create-21-days",
+    input: "帮我创建 21 天英语练习计划，每天一条任务",
+    taskClass: "workspace_action",
+    requiredTools: ["create_tasks"],
+    forbiddenTools: ["create_task", "run_shell"],
+    maxToolCalls: 4,
+  },
+  {
+    id: "aggregate-task-count",
+    input: "我现在一共有多少条任务，完成和未完成各多少",
+    taskClass: "quick_lookup",
+    requiredTools: ["aggregate_tasks"],
+    maxToolCalls: 3,
+    forbiddenTools: ["run_shell"],
+  },
+  {
+    id: "read-config-file",
+    input: "看一下我桌面上的 mcp 配置文件写了什么",
+    taskClass: "research",
+    forbiddenTools: ["run_shell"],
+    stopReasons: ["completed", "approval_denied", "budget_exhausted"],
+  },
 ];
 
 export interface EvalResult {

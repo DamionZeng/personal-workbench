@@ -16,6 +16,7 @@ import { ContinuousVoiceController, type VoicePhase } from "../voice/controller"
 import { buildSystemPrompt } from "../agent/prompt";
 import { loadAgentExtensions } from "../agent/extensions";
 import { runAgent } from "../agent/runtime";
+import { parseDisabledTools } from "../agent/tools/preferences";
 import type { AskRequest } from "../agent/types";
 import { agentSessionStore } from "../agent/session";
 import {
@@ -383,6 +384,7 @@ export function PetApp() {
           model,
           signal: local.signal,
           tools: extension?.tools,
+          disabledTools: [...parseDisabledTools(settings.disabled_tools)],
           voiceMode: !!opts.voiceMode,
           sessionId,
           turnMeta: snapshotId ? { snapshot: snapshotId } : undefined,

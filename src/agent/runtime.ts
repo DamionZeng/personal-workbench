@@ -1,7 +1,8 @@
 import type { AiModelConfig } from "../ai";
 import { legacyRunAgent } from "./legacy";
 import { orchestrate } from "./orchestrator";
-import { TOOLS } from "./tools";
+import { mergeTools } from "./tools/merge";
+import { getEnabledBuiltinTools } from "./tools/preferences";
 import type { AgentCallbacks, RunPolicy, StoredMessage, TaskClass, ToolSpec } from "./types";
 
 export {
@@ -49,14 +50,17 @@ export interface RunAgentOptions {
   sessionId?: string;
   /** 关闭模型分类，只走确定性规则 */
   modelRouting?: boolean;
+  /** 显式指定被关闭的内置工具（桌宠等独立窗口使用） */
+  disabledTools?: string[];
 }
 
 export async function runAgent(opts: RunAgentOptions): Promise<void> {
   const extraTools = opts.tools ?? [];
+  const disabled = opts.disabledTools ? new Set(opts.disabledTools) : undefined;
+  const tools = mergeTools(getEnabledBuiltinTools(disabled), extraTools);
   if (isOrchestratorV2Enabled()) {
-    const tools = extraTools.length ? [...TOOLS, ...extraTools] : TOOLS;
     await orchestrate({ ...opts, tools });
     return;
   }
-  await legacyRunAgent({ ...opts, tools: opts.tools });
+  await legacyRunAgent({ ...opts, tools });
 }

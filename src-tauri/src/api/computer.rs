@@ -359,3 +359,64 @@ fn dirs_home() -> Option<String> {
         Some(format!("{}{}", drive, path))
     })
 }
+
+/// 受限读取文本文件：拒绝 AppData、系统目录、盘符根与用户目录根，最多读取 200KB。
+#[tauri::command(async)]
+pub fn file_read(path: String, max_bytes: Option<usize>) -> Result<Value, String> {
+    let p = Path::new(path.trim());
+    if !p.is_file() {
+        return Err("文件不存在或不是普通文件".to_string());
+    }
+    let display = plain_path(p);
+    let lower = display.to_lowercase().replace('/', "\\");
+    let forbidden = [
+        "\\appdata\\",
+        "\\appdata",
+        "\\windows\\",
+        "\\program files",
+        "\\programdata",
+        "\\$recycle.bin",
+        "\\system volume information",
+    ];
+    if forbidden.iter().any(|k| lower.contains(k)) {
+        return Err("该目录不允许读取，请换一个文件".to_string());
+    }
+    if let Some(parent) = p.parent() {
+        if parent.parent().is_none() {
+            return Err("不允许读取盘符根目录下的文件".to_string());
+        }
+    }
+    if let Some(home) = dirs_home() {
+        let h = home.to_lowercase().replace('/', "\\");
+        if lower == h || lower == format!("{}\\", h) {
+            return Err("不允许读取用户目录根".to_string());
+        }
+    }
+
+    let max = max_bytes.unwrap_or(200_000).clamp(1, 200_000);
+    let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
+    let size = meta.len();
+    let mut file = std::fs::File::open(p).map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; max.min(size as usize)];
+    let mut read = 0usize;
+    while read < buf.len() {
+        match file.read(&mut buf[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    buf.truncate(read);
+    if buf.iter().take(4096).any(|b| *b == 0) {
+        return Err("目标看起来不是文本文件".to_string());
+    }
+    let text = String::from_utf8_lossy(&buf).to_string();
+    Ok(json!({
+        "ok": true,
+        "path": display,
+        "content": text,
+        "size": size,
+        "bytes_read": read,
+        "truncated": (size as usize) > read,
+    }))
+}

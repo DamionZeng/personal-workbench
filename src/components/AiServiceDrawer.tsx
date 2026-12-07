@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, Mic, Star, Trash2, Volume2, Zap } from "lucide-react";
+import { ChevronDown, Star, Trash2, Zap } from "lucide-react";
 import { useApp } from "../store";
 import {
   AI_PROVIDERS,
@@ -14,7 +14,21 @@ import {
 } from "../ai";
 import { Modal, PasswordInput } from "./Common";
 
-export function AiServiceDrawer({ onClose }: { onClose: () => void }) {
+export type AiServiceMode = "chat" | "stt" | "tts";
+
+const MODE_META: Record<AiServiceMode, { title: string; sub: string }> = {
+  chat: { title: "对话模型", sub: "添加多个模型，指定唯一默认模型" },
+  stt: { title: "语音转文字", sub: "供助手输入框的麦克风使用" },
+  tts: { title: "语音播报", sub: "连续对话结束后用一句简短语音汇报结果" },
+};
+
+export function AiServiceDrawer({
+  mode,
+  onClose,
+}: {
+  mode: AiServiceMode;
+  onClose: () => void;
+}) {
   const settings = useApp((s) => s.settings);
   const updateSetting = useApp((s) => s.updateSetting);
   const toast = useApp((s) => s.toast);
@@ -92,26 +106,43 @@ export function AiServiceDrawer({ onClose }: { onClose: () => void }) {
   };
 
   const save = async () => {
-    const clean = models.filter((m) => m.name.trim() && m.base.trim() && m.model.trim());
-    if (clean.length !== models.length) {
-      toast("请补全名称、接口地址与模型", "error");
+    if (mode === "chat") {
+      const clean = models.filter((m) => m.name.trim() && m.base.trim() && m.model.trim());
+      if (clean.length !== models.length) {
+        toast("请补全名称、接口地址与模型", "error");
+        return;
+      }
+      setSaving(true);
+      try {
+        const def = clean.find((m) => m.id === defaultId) ?? clean[0] ?? null;
+        await updateSetting("ai_models", serializeAiModels(clean));
+        await updateSetting("ai_default", def?.id ?? "");
+        toast("对话模型已保存", "success");
+        onClose();
+      } catch (e) {
+        toast(String(e), "error");
+      } finally {
+        setSaving(false);
+      }
       return;
     }
+
     setSaving(true);
     try {
-      const def = clean.find((m) => m.id === defaultId) ?? clean[0] ?? null;
-      await updateSetting("ai_models", serializeAiModels(clean));
-      await updateSetting("ai_default", def?.id ?? "");
-      await updateSetting("ai_stt_base", sttBase.trim());
-      await updateSetting("ai_stt_model", sttModel.trim());
-      await updateSetting("ai_stt_key", sttKey.trim());
-      await updateSetting("tts_provider", ttsProvider);
-      await updateSetting("tts_base", ttsBase.trim());
-      await updateSetting("tts_model", ttsModel.trim());
-      await updateSetting("tts_voice", ttsVoice.trim());
-      await updateSetting("tts_key", ttsKey.trim());
-      await updateSetting("tts_rate", ttsRate.trim() || "1");
-      toast("AI 服务已保存", "success");
+      if (mode === "stt") {
+        await updateSetting("ai_stt_base", sttBase.trim());
+        await updateSetting("ai_stt_model", sttModel.trim());
+        await updateSetting("ai_stt_key", sttKey.trim());
+        toast("语音转文字已保存", "success");
+      } else {
+        await updateSetting("tts_provider", ttsProvider);
+        await updateSetting("tts_base", ttsBase.trim());
+        await updateSetting("tts_model", ttsModel.trim());
+        await updateSetting("tts_voice", ttsVoice.trim());
+        await updateSetting("tts_key", ttsKey.trim());
+        await updateSetting("tts_rate", ttsRate.trim() || "1");
+        toast("语音播报已保存", "success");
+      }
       onClose();
     } catch (e) {
       toast(String(e), "error");
@@ -122,8 +153,8 @@ export function AiServiceDrawer({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal
-      title="AI 服务"
-      sub="添加多个模型，指定唯一默认模型"
+      title={MODE_META[mode].title}
+      sub={MODE_META[mode].sub}
       drawer
       onClose={onClose}
       footer={
@@ -137,6 +168,8 @@ export function AiServiceDrawer({ onClose }: { onClose: () => void }) {
         </>
       }
     >
+      {mode === "chat" && (
+        <>
       <div className="ai-model-list">
         {models.map((m) => {
           const open = openId === m.id;
@@ -314,11 +347,11 @@ export function AiServiceDrawer({ onClose }: { onClose: () => void }) {
           + 添加模型
         </button>
       )}
+        </>
+      )}
 
-      <div className="ai-stt">
-        <div className="ai-stt-title">
-          <Mic size={13} /> 语音转文字
-        </div>
+      {mode === "stt" && (
+      <div className="ai-stt first">
         <div className="ai-stt-hint">
           供助手输入框的麦克风使用，需兼容 OpenAI 的 /audio/transcriptions 接口，例如 whisper-1 或 SenseVoice。
         </div>
@@ -349,11 +382,10 @@ export function AiServiceDrawer({ onClose }: { onClose: () => void }) {
           />
         </div>
       </div>
+      )}
 
-      <div className="ai-stt">
-        <div className="ai-stt-title">
-          <Volume2 size={13} /> 语音播报
-        </div>
+      {mode === "tts" && (
+      <div className="ai-stt first">
         <div className="ai-stt-hint">
           连续对话结束后用一句简短语音汇报结果。系统语音免费离线；云端需兼容 OpenAI 的
           /audio/speech 接口。
@@ -418,6 +450,7 @@ export function AiServiceDrawer({ onClose }: { onClose: () => void }) {
           />
         </div>
       </div>
+      )}
     </Modal>
   );
 }

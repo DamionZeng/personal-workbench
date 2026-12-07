@@ -340,6 +340,15 @@ export const api = {
       truncated: boolean;
       files: { path: string; name: string; is_dir: boolean; size: number }[];
     }>("file_search", { scope, pattern, limit: limit ?? 30 }),
+  fileRead: (path: string, maxBytes?: number) =>
+    invoke<{
+      ok: boolean;
+      path: string;
+      content: string;
+      size: number;
+      bytes_read: number;
+      truncated: boolean;
+    }>("file_read", { path, maxBytes: maxBytes ?? 200_000 }),
   llmChat: (url: string, key: string, body: string) =>
     invoke<{ ok: boolean; status: number; body: string }>("llm_chat", {
       url,

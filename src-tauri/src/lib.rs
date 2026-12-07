@@ -535,6 +535,7 @@ pub fn run() {
             api::computer::computer_screenshot,
             api::computer::computer_run_shell,
             api::computer::file_search,
+            api::computer::file_read,
             api::net::llm_chat,
             api::net::tts_speech,
             api::plugins::market_mcp_search,

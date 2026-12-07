@@ -17,8 +17,11 @@ import { api } from "../api";
 import { useApp } from "../store";
 import type { BackupSummary } from "../types";
 import { applyTheme } from "../store";
-import { resolveAiModel } from "../ai";
-import { AiServiceDrawer } from "../components/AiServiceDrawer";
+import { readSttConfig, readTtsConfig, resolveAiModel, sttReady, ttsCloudReady } from "../ai";
+import { BUILTIN_TOOLS } from "../agent/tools/builtin";
+import { DISABLED_TOOLS_KEY, parseDisabledTools } from "../agent/tools/preferences";
+import { AiServiceDrawer, type AiServiceMode } from "../components/AiServiceDrawer";
+import { ToolManagerDrawer } from "../components/ToolManagerDrawer";
 import { fmtDateTime, todayStr } from "../utils";
 import { Confirm, ErrorState, Modal, PasswordInput, Select, Switch, TimePicker } from "../components/Common";
 import { PasswordGenerator, StrengthBar } from "../components/PasswordGenerator";
@@ -200,7 +203,8 @@ export function SettingsPage() {
   const [newPw2, setNewPw2] = useState("");
   const [pwError, setPwError] = useState("");
 
-  const [aiOpen, setAiOpen] = useState(false);
+  const [aiMode, setAiMode] = useState<AiServiceMode | null>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportPw, setExportPw] = useState("");
   const [exporting, setExporting] = useState(false);
@@ -219,7 +223,7 @@ export function SettingsPage() {
   // 从助手提示「去配置」跳转过来时，直接打开 AI 服务抽屉
   useEffect(() => {
     if (!aiServiceOpenRequest) return;
-    setAiOpen(true);
+    setAiMode("chat");
     clearAiServiceOpenRequest();
   }, [aiServiceOpenRequest, clearAiServiceOpenRequest]);
 
@@ -237,6 +241,11 @@ export function SettingsPage() {
     pEmail !== (settings.profile_email ?? "");
 
   const ai = resolveAiModel(settings);
+  const stt = readSttConfig(settings);
+  const tts = readTtsConfig(settings);
+  const ttsModeLabel =
+    tts.provider === "system" ? "系统语音" : tts.provider === "cloud" ? "云端语音" : "自动";
+  const disabledToolCount = parseDisabledTools(settings[DISABLED_TOOLS_KEY]).size;
 
   useEffect(() => {
     api.appInfo().then(setInfo).catch(() => undefined);
@@ -500,18 +509,76 @@ export function SettingsPage() {
 
           <div className="card settings-card">
             <h3>AI 服务</h3>
-            <button className="ai-entry" onClick={() => setAiOpen(true)}>
-              <span className="ai-entry-text">
-                <span className="nm">
-                  {ai.current ? ai.current.name : "尚未添加模型"}
-                  {ai.current && <span className="ai-model-tag">{ai.current.model}</span>}
+            <div className="ai-entry-list">
+              <button className="ai-entry" onClick={() => setAiMode("chat")}>
+                <span className="ai-entry-text">
+                  <span className="nm">
+                    {ai.current ? ai.current.name : "对话模型 · 尚未添加"}
+                    {ai.current && <span className="ai-model-tag">{ai.current.model}</span>}
+                  </span>
+                  <span className="st">
+                    {ai.list.length === 0
+                      ? "点击添加接口与 API Key"
+                      : `共 ${ai.list.length} 个模型 · 默认 ${
+                          ai.current?.name ?? "未设置"
+                        }`}
+                  </span>
                 </span>
+                <span className="profile-entry-action">
+                  管理 <ChevronRight size={14} />
+                </span>
+              </button>
+
+              <button className="ai-entry" onClick={() => setAiMode("stt")}>
+                <span className="ai-entry-text">
+                  <span className="nm">
+                    语音转文字
+                    {sttReady(stt) && <span className="ai-model-tag">{stt.model}</span>}
+                  </span>
+                  <span className="st">
+                    {sttReady(stt)
+                      ? `${stt.model} · 已配置转写接口`
+                      : "未配置 · 点击填写转写接口与 API Key"}
+                  </span>
+                </span>
+                <span className="profile-entry-action">
+                  管理 <ChevronRight size={14} />
+                </span>
+              </button>
+
+              <button className="ai-entry" onClick={() => setAiMode("tts")}>
+                <span className="ai-entry-text">
+                  <span className="nm">
+                    语音播报
+                    <span className="ai-model-tag">{ttsModeLabel}</span>
+                  </span>
+                  <span className="st">
+                    {tts.provider === "system"
+                      ? "系统语音 · 免费离线"
+                      : tts.provider === "cloud"
+                        ? ttsCloudReady(tts)
+                          ? `${tts.model} · 音色 ${tts.voice}`
+                          : "未配置 · 点击填写云端语音接口"
+                        : ttsCloudReady(tts)
+                          ? `自动 · 优先云端（${tts.model}）`
+                          : "自动 · 未配置云端时使用系统语音"}
+                  </span>
+                </span>
+                <span className="profile-entry-action">
+                  管理 <ChevronRight size={14} />
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div className="card settings-card">
+            <h3>工具管理</h3>
+            <button className="ai-entry" onClick={() => setToolsOpen(true)}>
+              <span className="ai-entry-text">
+                <span className="nm">Agent 内置工具</span>
                 <span className="st">
-                  {ai.list.length === 0
-                    ? "点击添加接口与 API Key"
-                    : `共 ${ai.list.length} 个模型 · 默认 ${
-                        ai.current?.name ?? "未设置"
-                      }`}
+                  已启用 {BUILTIN_TOOLS.length - disabledToolCount} / {BUILTIN_TOOLS.length}
+                  {" · "}关闭后助手将不再看到该工具
                 </span>
               </span>
               <span className="profile-entry-action">
@@ -947,7 +1014,8 @@ export function SettingsPage() {
         </Modal>
       )}
 
-      {aiOpen && <AiServiceDrawer onClose={() => setAiOpen(false)} />}
+      {aiMode && <AiServiceDrawer mode={aiMode} onClose={() => setAiMode(null)} />}
+      {toolsOpen && <ToolManagerDrawer onClose={() => setToolsOpen(false)} />}
 
       {pendingDir && (
         <Modal
